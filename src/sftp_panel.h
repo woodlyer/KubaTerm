@@ -21,6 +21,8 @@ public:
     std::function<void()> onRefreshOrReconnect;
     std::function<void(const std::wstring& local, const std::string& remote)> onUpload;
     std::function<void(const std::string& remote, const std::wstring& local)> onDownload;
+    std::function<void(const std::string& remoteDir, const std::wstring& localDir)> onDownloadDir;
+    std::function<void()> onCancel;
     std::function<void(const std::string& path)> onMkdir;
     std::function<void(const std::string& path, bool isDir)> onDelete;
     std::function<void(const std::string& oldPath, const std::string& newPath)> onRename;

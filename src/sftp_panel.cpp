@@ -17,8 +17,10 @@ struct SftpPanel::Impl {
     HWND btnUpload_ = nullptr;
     HWND btnDownload_ = nullptr;
     HWND btnMkdir_ = nullptr;
+    HWND btnUploadDir_ = nullptr;
     HWND btnDelete_ = nullptr;
     HWND btnRename_ = nullptr;
+    HWND btnCancel_ = nullptr;
     HWND list_ = nullptr;
     HWND statusLabel_ = nullptr;
     HFONT font_ = nullptr;
@@ -45,6 +47,7 @@ struct SftpPanel::Impl {
     void updateStatus();
     void navigate(const std::string& path);
     void doUpload();
+    void doUploadDir();
     void doDownloadSelected();
     void downloadEntry(const SftpEntry& e);
     void doMkdir();
@@ -196,8 +199,10 @@ LRESULT SftpPanel::Impl::handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             btnUpload_ = MakeControl(L"BUTTON", L"Upload", BS_PUSHBUTTON | WS_TABSTOP, 0, hwnd, IDC_SFTP_UPLOAD, font_);
             btnDownload_ = MakeControl(L"BUTTON", L"Download", BS_PUSHBUTTON | WS_TABSTOP, 0, hwnd, IDC_SFTP_DOWNLOAD, font_);
             btnMkdir_ = MakeControl(L"BUTTON", L"New Folder", BS_PUSHBUTTON | WS_TABSTOP, 0, hwnd, IDC_SFTP_MKDIR, font_);
+            btnUploadDir_ = MakeControl(L"BUTTON", L"Upload Dir", BS_PUSHBUTTON | WS_TABSTOP, 0, hwnd, IDC_SFTP_UPLOAD_DIR, font_);
             btnDelete_ = MakeControl(L"BUTTON", L"Delete", BS_PUSHBUTTON | WS_TABSTOP, 0, hwnd, IDC_SFTP_DELETE, font_);
             btnRename_ = MakeControl(L"BUTTON", L"Rename", BS_PUSHBUTTON | WS_TABSTOP, 0, hwnd, IDC_SFTP_RENAME, font_);
+            btnCancel_ = MakeControl(L"BUTTON", L"Cancel", BS_PUSHBUTTON | WS_TABSTOP, 0, hwnd, IDC_SFTP_CANCEL, font_);
             statusLabel_ = MakeControl(L"STATIC", L"Not connected", SS_LEFT | SS_CENTERIMAGE | SS_PATHELLIPSIS, 0, hwnd, IDC_SFTP_STATUS, font_);
 
             list_ = MakeControl(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SHOWSELALWAYS | LVS_SHAREIMAGELISTS | WS_TABSTOP,
@@ -274,6 +279,11 @@ LRESULT SftpPanel::Impl::handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 return 0;
             }
             if (id == IDC_SFTP_UPLOAD) { doUpload(); return 0; }
+            if (id == IDC_SFTP_UPLOAD_DIR) { doUploadDir(); return 0; }
+            if (id == IDC_SFTP_CANCEL) {
+                if (owner_ && owner_->onCancel) owner_->onCancel();
+                return 0;
+            }
             if (id == IDC_SFTP_DOWNLOAD) { doDownloadSelected(); return 0; }
             if (id == IDC_SFTP_MKDIR) { doMkdir(); return 0; }
             if (id == IDC_SFTP_DELETE) { doDelete(); return 0; }
@@ -328,14 +338,16 @@ void SftpPanel::Impl::layout() {
         x += w + 4;
     };
     placeBtn(btnUp_, 32);
-    placeBtn(btnRefresh_, 56);
-    placeBtn(btnUpload_, 54);
-    placeBtn(btnDownload_, 66);
+    placeBtn(btnRefresh_, 54);
+    placeBtn(btnUpload_, 52);
+    placeBtn(btnDownload_, 64);
     y += 27;
     x = m;
-    placeBtn(btnMkdir_, 74);
-    placeBtn(btnDelete_, 48);
-    placeBtn(btnRename_, 56);
+    placeBtn(btnMkdir_, 66);
+    placeBtn(btnUploadDir_, 60);
+    placeBtn(btnDelete_, 42);
+    placeBtn(btnRename_, 50);
+    placeBtn(btnCancel_, 46);
     y += 30;
     int listH = std::max(40, H - y - 26);
     MoveWindow(list_, m, y, std::max(50, W - 2 * m), listH, TRUE);
@@ -374,10 +386,12 @@ void SftpPanel::Impl::updateControls() {
     EnableWindow(btnUp_, connected_ && path_ != "/");
     EnableWindow(btnRefresh_, TRUE);
     EnableWindow(btnUpload_, canOps);
+    EnableWindow(btnUploadDir_, canOps);
     EnableWindow(btnDownload_, canOps);
     EnableWindow(btnMkdir_, canOps);
     EnableWindow(btnDelete_, canOps);
     EnableWindow(btnRename_, canOps);
+    EnableWindow(btnCancel_, connected_ && busy_);
     EnableWindow(pathEdit_, TRUE);
     EnableWindow(list_, TRUE);
 }
@@ -422,6 +436,14 @@ void SftpPanel::Impl::downloadEntry(const SftpEntry& e) {
     if (owner_ && owner_->onDownload) owner_->onDownload(remote, local);
 }
 
+void SftpPanel::Impl::doUploadDir() {
+    if (!connected_ || busy_) return;
+    std::wstring folder = PickFolder(hwnd_, L"Select folder to upload");
+    if (folder.empty()) return;
+    std::string remote = RemoteJoin(path_, WideToUtf8(BaseNameW(folder)));
+    if (owner_ && owner_->onUpload) owner_->onUpload(folder, remote);
+}
+
 void SftpPanel::Impl::doDownloadSelected() {
     if (!connected_ || busy_) return;
     auto sel = selectedEntries();
@@ -429,17 +451,28 @@ void SftpPanel::Impl::doDownloadSelected() {
         if (statusLabel_) SetWindowTextW(statusLabel_, L"Select a file to download.");
         return;
     }
-    if (sel.size() == 1) {
+    if (sel.size() == 1 && !sel[0].isDir) {
         downloadEntry(sel[0]);
         return;
     }
-    std::wstring folder = PickFolder(hwnd_, L"Download selected files to folder");
+    if (sel.size() == 1 && sel[0].isDir) {
+        std::wstring parent = PickFolder(hwnd_, L"Download folder into...");
+        if (parent.empty()) return;
+        std::wstring localDir = JoinPathW(parent, Utf8ToWide(sel[0].name));
+        std::string remote = RemoteJoin(path_, sel[0].name);
+        if (owner_ && owner_->onDownloadDir) owner_->onDownloadDir(remote, localDir);
+        return;
+    }
+    std::wstring folder = PickFolder(hwnd_, L"Download selected items to folder");
     if (folder.empty()) return;
     for (auto& e : sel) {
-        if (e.isDir) continue;
         std::wstring local = JoinPathW(folder, Utf8ToWide(e.name));
         std::string remote = RemoteJoin(path_, e.name);
-        if (owner_ && owner_->onDownload) owner_->onDownload(remote, local);
+        if (e.isDir) {
+            if (owner_ && owner_->onDownloadDir) owner_->onDownloadDir(remote, local);
+        } else if (owner_ && owner_->onDownload) {
+            owner_->onDownload(remote, local);
+        }
     }
 }
 

@@ -11,6 +11,7 @@ struct SessionConfig {
     std::wstring passphrase;
     int backspace = 0;      // 0 = send DEL (0x7F), 1 = send BS (0x08 / ^H)
     bool showSftp = true;
+    bool useAgent = false;  // authenticate via SSH agent (Pageant / OpenSSH ssh-agent)
 };
 
 struct AppConfig {

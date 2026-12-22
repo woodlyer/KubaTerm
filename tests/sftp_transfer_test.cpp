@@ -47,6 +47,15 @@ static void ListPending() {
     }
 }
 
+static bool WriteFileAll(const std::wstring& path, const std::string& data) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD wr = 0;
+    bool ok = data.empty() || (WriteFile(h, data.data(), (DWORD)data.size(), &wr, nullptr) && wr == data.size());
+    CloseHandle(h);
+    return ok;
+}
+
 static bool ReadFileAll(const std::wstring& path, std::string& out) {
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
@@ -165,6 +174,58 @@ int wmain() {
         printf("FAIL: remove dir: %s\n", r.message.c_str()); return 1;
     }
     printf("OK: remove dir\n");
+
+    // ---- Recursive folder upload / download and cancel ----
+    std::wstring pidStr = std::to_wstring(GetCurrentProcessId());
+    std::wstring srcDir = L"D:\\tmp\\goba_rec_src_" + pidStr;
+    std::wstring dstDir = L"D:\\tmp\\goba_rec_dst_" + pidStr;
+    std::string remoteDir = "/rec_" + WideToUtf8(pidStr);
+    CreateDirectoryW(srcDir.c_str(), nullptr);
+    CreateDirectoryW(JoinPathW(srcDir, L"sub1").c_str(), nullptr);
+    CreateDirectoryW(JoinPathW(srcDir, L"sub2").c_str(), nullptr);
+    WriteFileAll(JoinPathW(srcDir, L"root.txt"), "ROOT");
+    WriteFileAll(JoinPathW(JoinPathW(srcDir, L"sub1"), L"a.txt"), "AAA");
+    WriteFileAll(JoinPathW(JoinPathW(srcDir, L"sub2"), L"b.txt"), "BBB");
+    client.upload(srcDir, remoteDir);
+    if (!WaitResult([](const SftpResult& x) { return x.type == SftpResult::Type::Operation && x.opName == "Upload folder"; }, r, 20000) || !r.ok) {
+        printf("FAIL: recursive upload: %s\n", r.message.c_str()); return 1;
+    }
+    std::string diskTmp;
+    std::wstring remoteDiskBase = L"D:\\tmp\\goba_sftp_root\\rec_" + pidStr;
+    if (!ReadFileAll(JoinPathW(JoinPathW(remoteDiskBase, L"sub1"), L"a.txt"), diskTmp) || diskTmp != "AAA" ||
+        !ReadFileAll(JoinPathW(JoinPathW(remoteDiskBase, L"sub2"), L"b.txt"), diskTmp) || diskTmp != "BBB" ||
+        !ReadFileAll(JoinPathW(remoteDiskBase, L"root.txt"), diskTmp) || diskTmp != "ROOT") {
+        printf("FAIL: recursive upload disk verification\n"); return 1;
+    }
+    printf("OK: recursive upload\n");
+
+    client.downloadDir(remoteDir, dstDir);
+    if (!WaitResult([](const SftpResult& x) { return x.type == SftpResult::Type::Operation && x.opName == "Download folder"; }, r, 20000) || !r.ok) {
+        printf("FAIL: recursive download: %s\n", r.message.c_str()); return 1;
+    }
+    if (!ReadFileAll(JoinPathW(JoinPathW(dstDir, L"sub1"), L"a.txt"), diskTmp) || diskTmp != "AAA" ||
+        !ReadFileAll(JoinPathW(JoinPathW(dstDir, L"sub2"), L"b.txt"), diskTmp) || diskTmp != "BBB" ||
+        !ReadFileAll(JoinPathW(dstDir, L"root.txt"), diskTmp) || diskTmp != "ROOT") {
+        printf("FAIL: recursive download verification\n"); return 1;
+    }
+    printf("OK: recursive download\n");
+
+    std::wstring bigPath = L"D:\\tmp\\goba_big_" + pidStr + L".bin";
+    {
+        HANDLE h = CreateFileW(bigPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        std::vector<char> chunk(1024 * 1024, 0x5A);
+        for (int i = 0; i < 16 && h != INVALID_HANDLE_VALUE; ++i) {
+            DWORD wr = 0;
+            WriteFile(h, chunk.data(), (DWORD)chunk.size(), &wr, nullptr);
+        }
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    }
+    client.upload(bigPath, "/bigcancel.bin");
+    client.cancel();
+    if (!WaitResult([](const SftpResult& x) { return x.type == SftpResult::Type::Operation && x.opName == "Upload"; }, r, 10000) || r.ok || r.message != "Transfer cancelled") {
+        printf("FAIL: cancel: ok=%d msg=%s\n", (int)r.ok, r.message.c_str()); return 1;
+    }
+    printf("OK: cancel transfer\n");
 
     client.stop();
     DestroyWindow(sink);

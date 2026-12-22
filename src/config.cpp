@@ -185,6 +185,7 @@ void AppConfig::load() {
         sc.backspace = atoi(WideToUtf8(get("backspace")).c_str());
         if (sc.backspace != 0 && sc.backspace != 1) sc.backspace = defaultBackspace;
         sc.showSftp = get("showsftp") != L"0";
+        sc.useAgent = get("useagent") == L"1";
         if (!sc.host.empty()) sessions.push_back(sc);
     }
 }
@@ -229,6 +230,7 @@ void AppConfig::save() {
         addLine(L"passphrase=" + Utf8ToWide(EncodeVal(EncryptPassword(s.passphrase))));
         addLine(L"backspace=" + std::to_wstring(s.backspace));
         addLine(L"showsftp=" + std::wstring(s.showSftp ? L"1" : L"0"));
+        addLine(L"useagent=" + std::wstring(s.useAgent ? L"1" : L"0"));
         ++idx;
     }
 

@@ -105,6 +105,16 @@ struct Terminal::Impl {
     bool dirty_ = false;
 
     // --- Input / IME state ---
+    int mouseMode_ = 0; // 0 none, 1 click, 2 drag, 3 any motion
+    bool mouseSgr_ = false;
+    bool mouseFocus_ = false;
+    bool mouseButtonDown_ = false;
+    int mouseButton_ = -1;
+    int lastMouseCol_ = -1;
+    int lastMouseRow_ = -1;
+    std::string searchNeedle_;
+    int searchNextLine_ = 0;
+    int searchNextCol_ = 0;
     int backspaceMode_ = 0; // 0 = DEL (0x7F), 1 = BS (0x08)
     bool copyOnSelect_ = false;
     bool rightClickPaste_ = false;
@@ -205,6 +215,10 @@ struct Terminal::Impl {
     void pasteFromClipboard();
     void showContextMenu(int screenX, int screenY);
     void mouseToCell(int x, int y, int& lineIdx, int& col);
+    void mouseCellForReport(int x, int y, int& col, int& row);
+    std::string mouseReport(int code, int col, int row, bool release);
+    bool handleTerminalMouse(int button, bool down, HWND hwnd, LPARAM lParam);
+    bool findText(const std::wstring& text, bool findNext);
     bool cursorHereAt(int lineIdx, int col) const;
 
     static LRESULT CALLBACK StaticWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -270,6 +284,7 @@ void Terminal::selectAll() {
 }
 void Terminal::clearScrollback() { impl_->scrollback_.clear(); impl_->scrollOffset_ = 0; impl_->hasSelection_ = false; impl_->updateScrollbar(); impl_->invalidateAll(); }
 void Terminal::resetTerminal() { impl_->resetTerminal(); }
+bool Terminal::findText(const std::wstring& text, bool findNext) { return impl_->findText(text, findNext); }
 
 // ===========================================================================
 // Impl construction / window
@@ -428,6 +443,144 @@ void Terminal::Impl::mouseToCell(int x, int y, int& lineIdx, int& col) {
     if (lineIdx >= total) lineIdx = total - 1;
 }
 
+void Terminal::Impl::mouseCellForReport(int x, int y, int& col, int& row) {
+    col = (x - padX_) / std::max(1, cellW_);
+    row = (y - padY_) / std::max(1, cellH_);
+    col = std::min(cols_ - 1, std::max(0, col));
+    row = std::min(rows_ - 1, std::max(0, row));
+    ++col;
+    ++row;
+}
+
+std::string Terminal::Impl::mouseReport(int code, int col, int row, bool release) {
+    bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+    bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+    bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    int mods = (shift ? 4 : 0) | (alt ? 8 : 0) | (ctrl ? 16 : 0);
+    if (mouseSgr_) {
+        int c = code + mods;
+        return std::string("\x1b[<") + std::to_string(c) + ";" + std::to_string(col) + ";" +
+               std::to_string(row) + (release ? "m" : "M");
+    }
+    int cb = release ? (3 + mods) : (code + mods);
+    int x = std::min(col, 223);
+    int y = std::min(row, 223);
+    if (cb > 223) cb = 223;
+    std::string out = "\x1b[M";
+    out.push_back((char)(32 + cb));
+    out.push_back((char)(32 + x));
+    out.push_back((char)(32 + y));
+    return out;
+}
+
+bool Terminal::Impl::handleTerminalMouse(int button, bool down, HWND hwnd, LPARAM lParam) {
+    if (mouseMode_ <= 0) return false;
+    if (GetKeyState(VK_SHIFT) & 0x8000) return false;
+    int col, row;
+    mouseCellForReport(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), col, row);
+    if (down) {
+        mouseButtonDown_ = true;
+        mouseButton_ = button;
+        sendBytes(mouseReport(button, col, row, false));
+        SetCapture(hwnd);
+    } else {
+        if (!mouseButtonDown_ || mouseButton_ != button) return false;
+        sendBytes(mouseReport(button, col, row, true));
+        mouseButtonDown_ = false;
+        mouseButton_ = -1;
+        if (GetCapture() == hwnd) ReleaseCapture();
+    }
+    lastMouseCol_ = col;
+    lastMouseRow_ = row;
+    return true;
+}
+
+bool Terminal::Impl::findText(const std::wstring& text, bool findNext) {
+    std::string needle = ToLowerA(WideToUtf8(text));
+    if (needle.empty()) return false;
+    int sb = (int)scrollback_.size();
+    int total = sb + rows_;
+    if (!findNext || searchNeedle_ != needle) {
+        searchNeedle_ = needle;
+        int visibleTop = sb - scrollOffset_;
+        if (visibleTop < 0) visibleTop = 0;
+        if (visibleTop >= total) visibleTop = 0;
+        searchNextLine_ = visibleTop;
+        searchNextCol_ = 0;
+    }
+    auto tryLine = [&](int line, int minCol, int& outCol, int& outEndCol) -> bool {
+        Row* row = combinedRow(line);
+        if (!row) return false;
+        std::string hay;
+        std::vector<int> colMap;
+        Cell blank = blankCell(kDefBg);
+        for (int c = 0; c < cols_; ++c) {
+            const Cell& cell = (c < (int)row->cells.size()) ? row->cells[(size_t)c] : blank;
+            if (cell.width == 0 || cell.ch == 0) continue;
+            std::string bytes;
+            if (cell.ch == ' ' && cell.comb == 0) bytes = " ";
+            else {
+                AppendUtf8(bytes, cell.ch);
+                if (cell.comb) AppendUtf8(bytes, cell.comb);
+            }
+            hay += bytes;
+            for (size_t k = 0; k < bytes.size(); ++k) colMap.push_back(c);
+        }
+        std::string lower = ToLowerA(hay);
+        size_t pos = 0;
+        while (true) {
+            size_t found = lower.find(needle, pos);
+            if (found == std::string::npos) break;
+            if ((int)found < (int)colMap.size()) {
+                int sc = colMap[found];
+                if (sc >= minCol) {
+                    size_t lastByte = found + needle.size() - 1;
+                    if (lastByte >= colMap.size()) lastByte = colMap.size() - 1;
+                    outCol = sc;
+                    outEndCol = colMap[lastByte];
+                    return true;
+                }
+            }
+            pos = found + 1;
+        }
+        return false;
+    };
+    auto scan = [&](int firstLine, int lastLine, int firstMinCol) -> bool {
+        for (int line = firstLine; line <= lastLine; ++line) {
+            int sc = 0, ec = 0;
+            int minCol = (line == firstLine) ? firstMinCol : 0;
+            if (tryLine(line, minCol, sc, ec)) {
+                hasSelection_ = true;
+                selAnchorLine_ = line;
+                selAnchorCol_ = sc;
+                selEndLine_ = line;
+                selEndCol_ = ec;
+                searchNextLine_ = line;
+                searchNextCol_ = ec + 1;
+                if (searchNextCol_ >= cols_) {
+                    searchNextLine_ = line + 1;
+                    searchNextCol_ = 0;
+                }
+                if (line < sb) {
+                    int targetTop = std::max(0, line - rows_ / 2);
+                    scrollOffset_ = std::min(sb, sb - targetTop);
+                } else {
+                    scrollOffset_ = 0;
+                }
+                updateScrollbar();
+                invalidateAll();
+                return true;
+            }
+        }
+        return false;
+    };
+    int startLine = std::max(0, std::min(searchNextLine_, total - 1));
+    int startCol = std::max(0, searchNextCol_);
+    if (scan(startLine, total - 1, startCol)) return true;
+    if (startLine > 0 && scan(0, startLine - 1, 0)) return true;
+    return false;
+}
+
 void Terminal::Impl::copySelectionToClipboard() {
     if (!hasSelection_) return;
     int l1, c1, l2, c2;
@@ -567,6 +720,7 @@ LRESULT Terminal::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         case WM_SETFOCUS: {
             focused_ = true;
             cursorOn_ = true;
+            if (mouseFocus_) sendBytes("\x1b[I");
             InvalidateRect(hwnd, nullptr, FALSE);
             updateImePos();
             return 0;
@@ -575,6 +729,11 @@ LRESULT Terminal::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             focused_ = false;
             imeComposing_ = false;
             imeComp_.clear();
+            mouseButtonDown_ = false;
+            mouseButton_ = -1;
+            selecting_ = false;
+            if (GetCapture() == hwnd) ReleaseCapture();
+            if (mouseFocus_) sendBytes("\x1b[O");
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
@@ -616,13 +775,33 @@ LRESULT Terminal::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         }
         case WM_MOUSEWHEEL: {
             int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+            if (mouseMode_ > 0 && !(GetKeyState(VK_SHIFT) & 0x8000)) {
+                POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+                ScreenToClient(hwnd, &pt);
+                int col, row;
+                mouseCellForReport(pt.x, pt.y, col, row);
+                sendBytes(mouseReport(delta > 0 ? 64 : 65, col, row, false));
+                return 0;
+            }
             int steps = delta / WHEEL_DELTA;
             if (steps == 0) steps = delta > 0 ? 1 : -1;
             scrollByOffset(steps * 3);
             return 0;
         }
+        case WM_MOUSEHWHEEL: {
+            int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+            if (mouseMode_ > 0 && !(GetKeyState(VK_SHIFT) & 0x8000) && delta != 0) {
+                POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+                ScreenToClient(hwnd, &pt);
+                int col, row;
+                mouseCellForReport(pt.x, pt.y, col, row);
+                sendBytes(mouseReport(delta > 0 ? 67 : 66, col, row, false));
+            }
+            return 0;
+        }
         case WM_LBUTTONDOWN: {
             SetFocus(hwnd);
+            if (handleTerminalMouse(0, true, hwnd, lParam)) return 0;
             int lineIdx, col;
             mouseToCell(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), lineIdx, col);
             if (GetKeyState(VK_SHIFT) & 0x8000) {
@@ -643,7 +822,36 @@ LRESULT Terminal::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
+        case WM_RBUTTONDOWN: {
+            SetFocus(hwnd);
+            if (handleTerminalMouse(2, true, hwnd, lParam)) return 0;
+            return 0;
+        }
+        case WM_MBUTTONDOWN: {
+            SetFocus(hwnd);
+            if (handleTerminalMouse(1, true, hwnd, lParam)) return 0;
+            return 0;
+        }
         case WM_MOUSEMOVE: {
+            if (mouseMode_ > 0 && !(GetKeyState(VK_SHIFT) & 0x8000)) {
+                int col, row;
+                mouseCellForReport(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), col, row);
+                bool report = false;
+                int code = 0;
+                if (mouseButtonDown_ && mouseMode_ >= 2) {
+                    report = true;
+                    code = 32 + mouseButton_;
+                } else if (mouseMode_ == 3) {
+                    report = true;
+                    code = mouseButtonDown_ ? (32 + mouseButton_) : 35;
+                }
+                if (report && (col != lastMouseCol_ || row != lastMouseRow_)) {
+                    lastMouseCol_ = col;
+                    lastMouseRow_ = row;
+                    sendBytes(mouseReport(code, col, row, false));
+                }
+                return 0;
+            }
             if (selecting_) {
                 int lineIdx, col;
                 mouseToCell(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), lineIdx, col);
@@ -656,14 +864,23 @@ LRESULT Terminal::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             return 0;
         }
         case WM_LBUTTONUP: {
+            if (handleTerminalMouse(0, false, hwnd, lParam)) return 0;
             if (selecting_) {
                 selecting_ = false;
-                ReleaseCapture();
+                if (GetCapture() == hwnd) ReleaseCapture();
                 if (copyOnSelect_ && hasSelection_) copySelectionToClipboard();
             }
             return 0;
         }
+        case WM_MBUTTONUP: {
+            if (handleTerminalMouse(1, false, hwnd, lParam)) return 0;
+            return 0;
+        }
         case WM_LBUTTONDBLCLK: {
+            if (mouseMode_ > 0 && !(GetKeyState(VK_SHIFT) & 0x8000)) {
+                handleTerminalMouse(0, true, hwnd, lParam);
+                return 0;
+            }
             int lineIdx, col;
             mouseToCell(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), lineIdx, col);
             Row* row = combinedRow(lineIdx);
@@ -690,6 +907,7 @@ LRESULT Terminal::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             return 0;
         }
         case WM_RBUTTONUP: {
+            if (handleTerminalMouse(2, false, hwnd, lParam)) return 0;
             if (rightClickPaste_) {
                 pasteFromClipboard();
             } else {

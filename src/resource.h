@@ -20,6 +20,7 @@
 #define IDM_EDIT_PASTE         40102
 #define IDM_EDIT_SELECTALL     40103
 #define IDM_EDIT_CLEAR         40104
+#define IDM_EDIT_FIND          40105
 
 #define IDM_VIEW_SFTP          40201
 #define IDM_VIEW_FONT_INC      40202
@@ -73,5 +74,7 @@
 #define IDC_SFTP_RENAME   2009
 #define IDC_SFTP_LIST     2010
 #define IDC_SFTP_STATUS   2011
+#define IDC_SFTP_UPLOAD_DIR 2012
+#define IDC_SFTP_CANCEL   2013
 
 #define IDR_ACCEL 103

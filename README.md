@@ -13,9 +13,13 @@ GobaXterm 是一个独立实现的 Windows 桌面 SSH 终端与 SFTP 客户端�
   - 常用 CSI/ESC/OSC 序列：光标移动、滚动区域、插入/删除行列、清屏、备用屏幕、bracketed paste、窗口标题等。
   - 回滚缓冲区（默认 2000 行，可配置）、滚动条、鼠标滚轮翻页。
   - 鼠标拖选、双击选词、复制/粘贴、右键菜单、全选、清除回滚。
+  - 回滚查找（`Ctrl+Shift+F`，区分大小写不敏感，支持连续查找）。
+  - xterm 鼠标上报（1000/1002/1003/1006 与焦点事件；按住 Shift 可临时切回本地选择）。
+  - OSC 52 剪贴板设置/查询。
   - 字体名/字号可配置（默认 Consolas + Microsoft YaHei 字体回退）。
 - SSH 协议（libssh2）：
-  - 密码、keyboard-interactive、公钥认证，支持加密私钥和通行短语。
+  - 密码、keyboard-interactive、公钥认证、ssh-agent 认证（Pageant / OpenSSH ssh-agent）。
+  - 支持加密私钥和通行短语；支持 RSA/ECDSA PEM 私钥与 OpenSSH 格式私钥。
   - 主机密钥 SHA256 指纹校验（新主机确认、密钥变更警告），保存在本地配置中。
   - Keepalive、PTY 随窗口尺寸自动调整。
   - 现代 KEX 算法优先协商。
@@ -38,7 +42,8 @@ GobaXterm 是一个独立实现的 Windows 桌面 SSH 终端与 SFTP 客户端�
 - 左侧停靠 SFTP 浏览面板（可拖动分隔条调宽，F9 显示/隐藏）。
 - 远程目录列表：名称、大小、修改时间、文件夹/文件图标；目录优先排序。
 - 导航：双击进入目录、Up、路径栏回车跳转、刷新/重连。
-- 文件操作：上传（多选/拖拽文件到面板）、下载（单文件另存/多文件选目录）、新建文件夹、重命名、删除、多选删除。
+- 文件操作：上传（多选/拖拽文件到面板）、上传文件夹（递归）、下载（单文件另存/多文件选目录/文件夹递归下载）、新建文件夹、重命名、删除、多选删除。
+- 传输队列与取消：传输中可点击 Cancel 取消当前/排队传输。
 - 传输进度显示在侧边栏底部和状态栏；每个会话使用独立 SFTP SSH 连接，避免与终端 I/O 互相阻塞。
 - 支持中文/UTF-8 文件名。
 
@@ -61,7 +66,7 @@ D:\tmp\GobaXterm\bin\GobaXterm.exe
 
 ```text
 GobaXterm.exe [--host HOST] [--port PORT] [--user USER] [--password PASS]
-              [--key PRIVATE_KEY] [--passphrase PASS] [--bs del|bs]
+              [--key PRIVATE_KEY] [--passphrase PASS] [--agent] [--bs del|bs]
               [--name SESSION_NAME] [--no-sftp] [--connect]
               [user@host[:port]]
 ```
@@ -82,6 +87,7 @@ GobaXterm.exe [--host HOST] [--port PORT] [--user USER] [--password PASS]
 - `Ctrl+Shift+N` 新建会话
 - `Ctrl+Shift+W` 关闭当前标签
 - `Ctrl+Shift+C` 复制选区 / `Ctrl+Shift+V` 粘贴（也可用 `Ctrl+Insert` / `Shift+Insert`）
+- `Ctrl+Shift+F` 查找终端内容（再次确认相同文本查找下一个）
 - `F9` 切换 SFTP 面板
 - `Ctrl+Plus` / `Ctrl+Minus` 调整终端字号
 - 终端内 `Ctrl+C` 等仍正常发送给远程 shell
@@ -146,9 +152,9 @@ bin/
 - 私钥认证：
   - 支持 RSA/ECDSA PEM 私钥（含口令加密）。
   - 自动检测 OpenSSH 新格式（`BEGIN OPENSSH PRIVATE KEY`），调用系统 `ssh-keygen.exe` 在临时副本上转换为 PEM 后认证（RSA/ECDSA；不修改原文件）。
-  - 受捆绑的 libssh2 WinCNG 后端限制，Ed25519 私钥无法直接签名；请使用 RSA/ECDSA 密钥或密码认证。
-- 终端模拟覆盖常用 xterm-256color 功能，但未实现完整鼠标上报、Sixel、超链接等高级扩展；候选窗由系统 IME 绘制。
-- SFTP 拖拽上传目前支持文件，目录递归上传未实现；不支持编辑远程权限/属性。
+  - 受捆绑的 libssh2 WinCNG 后端限制，Ed25519 私钥文件无法直接签名；可改用 RSA/ECDSA 密钥、密码认证，或把密钥加载到 ssh-agent 后使用 SSH agent 认证。
+- 终端模拟覆盖常用 xterm-256color 功能，支持鼠标上报/焦点事件/OSC 52，但未实现 Sixel、超链接、Kitty 图形协议等高级扩展；候选窗由系统 IME 绘制。
+- SFTP 已支持目录递归上传/下载与取消传输；暂不支持编辑远程权限/属性和断点续传。
 - 仅实现 SSH 终端与 SFTP，不含 RDP/VNC/X11/FTP 等功能。
 - 配置按当前 Windows 用户保存在 `%APPDATA%\GobaXterm`，密码使用 DPAPI 加密。
 

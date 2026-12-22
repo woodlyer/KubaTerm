@@ -23,6 +23,7 @@ SshParams BuildSshParams(const SessionConfig& cfg, int cols, int rows, const App
     p.rows = rows;
     p.hostKeyId = AppConfig::HostKeyId(cfg.host, cfg.port);
     p.knownFp = ToLowerA(WideToUtf8(app.findKnownHost(cfg.host, cfg.port)));
+    p.useAgent = cfg.useAgent;
 
     if (!cfg.keyfile.empty()) {
         std::wstring priv = cfg.keyfile;
@@ -303,6 +304,47 @@ bool SshTransport::authenticate(const SshParams& p, std::string& err) {
 
     char* methodsPtr = libssh2_userauth_list(sess, p.user.c_str(), (unsigned int)p.user.size());
     std::string methods = methodsPtr ? methodsPtr : "";
+
+    if (p.useAgent) {
+        std::string agentErr = "SSH agent authentication failed";
+        LIBSSH2_AGENT* agent = libssh2_agent_init(sess);
+        if (!agent) {
+            agentErr = "SSH agent init failed";
+        } else {
+            if (libssh2_agent_connect(agent) != 0) {
+                agentErr = "Cannot connect to SSH agent (start Pageant or OpenSSH ssh-agent)";
+            } else {
+                if (libssh2_agent_list_identities(agent) != 0) {
+                    agentErr = "SSH agent failed to list identities";
+                } else {
+                    struct libssh2_agent_publickey* ident = nullptr;
+                    struct libssh2_agent_publickey* prev = nullptr;
+                    int count = 0;
+                    while (libssh2_agent_get_identity(agent, &ident, prev) == 0) {
+                        if (!ident) break;
+                        prev = ident;
+                        ++count;
+                        if (libssh2_agent_userauth(agent, p.user.c_str(), ident) == 0) {
+                            ok = true;
+                            break;
+                        }
+                    }
+                    if (!ok) {
+                        agentErr = count == 0 ? "SSH agent has no identities loaded"
+                                              : "SSH agent authentication failed";
+                    }
+                }
+                libssh2_agent_disconnect(agent);
+            }
+            libssh2_agent_free(agent);
+        }
+        if (!ok && libssh2_userauth_authenticated(sess)) ok = true;
+        if (!ok) {
+            err = agentErr;
+            return false;
+        }
+        return true;
+    }
 
     if (!p.keyfile.empty()) {
         std::string privPath = p.keyfile;

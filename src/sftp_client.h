@@ -35,16 +35,18 @@ public:
 
     void list(const std::string& path);
     void download(const std::string& remote, const std::wstring& local);
+    void downloadDir(const std::string& remoteDir, const std::wstring& localDir);
     void upload(const std::wstring& local, const std::string& remote);
     void mkdir(const std::string& path);
     void remove(const std::string& path, bool isDir);
     void rename(const std::string& oldPath, const std::string& newPath);
+    void cancel();
 
     bool isRunning() const { return running_.load(); }
 
 private:
     struct Job {
-        enum Type { List, Download, Upload, Mkdir, Remove, Rename } type;
+        enum Type { List, Download, DownloadDir, Upload, Mkdir, Remove, Rename } type;
         std::string remote;
         std::string remote2;
         std::wstring local;
@@ -60,6 +62,7 @@ private:
     SshParams params_;
     std::thread thread_;
     std::atomic<bool> running_{false};
+    std::atomic<bool> cancelRequested_{false};
     std::mutex qmutex_;
     std::condition_variable qcv_;
     std::deque<Job> queue_;

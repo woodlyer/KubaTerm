@@ -55,7 +55,8 @@ static void FillSessionFields(HWND dlg, SessionsCtx* ctx, const SessionConfig& s
     DlgSetText(dlg, IDC_PASSWORD, s.password);
     DlgSetText(dlg, IDC_KEYFILE, s.keyfile);
     DlgSetText(dlg, IDC_PASSPHRASE, s.passphrase);
-    SendDlgItemMessageW(dlg, IDC_AUTH, CB_SETCURSEL, s.keyfile.empty() ? 0 : 1, 0);
+    int authSel = s.useAgent ? 2 : (s.keyfile.empty() ? 0 : 1);
+    SendDlgItemMessageW(dlg, IDC_AUTH, CB_SETCURSEL, authSel, 0);
     SendDlgItemMessageW(dlg, IDC_BACKSPACE, CB_SETCURSEL, s.backspace ? 1 : 0, 0);
     CheckDlgButton(dlg, IDC_SHOWSFTP, s.showSftp ? BST_CHECKED : BST_UNCHECKED);
     ctx->loading = false;
@@ -73,7 +74,8 @@ static bool ReadSessionFields(HWND dlg, SessionConfig& s, bool validate) {
     if (port <= 0 || port > 65535) port = 22;
     s.port = port;
     int authSel = (int)SendDlgItemMessageW(dlg, IDC_AUTH, CB_GETCURSEL, 0, 0);
-    if (authSel == 0) {
+    s.useAgent = (authSel == 2);
+    if (authSel == 0 || authSel == 2) {
         s.keyfile.clear();
         s.passphrase.clear();
     }
@@ -94,6 +96,11 @@ static bool ReadSessionFields(HWND dlg, SessionConfig& s, bool validate) {
         if (authSel == 1 && s.keyfile.empty()) {
             MessageBoxW(dlg, L"Please choose a private key file.", L"GobaXterm", MB_OK | MB_ICONWARNING);
             SetFocus(GetDlgItem(dlg, IDC_KEYFILE));
+            return false;
+        }
+        if (authSel == 2 && s.username.empty()) {
+            MessageBoxW(dlg, L"Please enter a username.", L"GobaXterm", MB_OK | MB_ICONWARNING);
+            SetFocus(GetDlgItem(dlg, IDC_USER));
             return false;
         }
         if (s.name.empty()) s.name = s.username + L"@" + s.host;
@@ -150,6 +157,7 @@ static INT_PTR CALLBACK SessionsDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARA
             CenterDialog(dlg);
             SendDlgItemMessageW(dlg, IDC_AUTH, CB_ADDSTRING, 0, (LPARAM)L"Password / keyboard-interactive");
             SendDlgItemMessageW(dlg, IDC_AUTH, CB_ADDSTRING, 0, (LPARAM)L"Public key");
+            SendDlgItemMessageW(dlg, IDC_AUTH, CB_ADDSTRING, 0, (LPARAM)L"SSH agent (Pageant / OpenSSH)");
             SendDlgItemMessageW(dlg, IDC_BACKSPACE, CB_ADDSTRING, 0, (LPARAM)L"DEL (^?) - xterm standard");
             SendDlgItemMessageW(dlg, IDC_BACKSPACE, CB_ADDSTRING, 0, (LPARAM)L"BS (^H) - legacy servers");
             RefreshSessionList(dlg, ctx, -1);

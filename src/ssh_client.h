@@ -16,6 +16,7 @@ struct SshParams {
     int rows = 24;
     std::wstring hostKeyId;
     std::string knownFp; // lowercase hex, empty if unknown
+    bool useAgent = false;
 };
 
 SshParams BuildSshParams(const SessionConfig& cfg, int cols, int rows, const AppConfig& app);

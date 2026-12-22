@@ -51,6 +51,8 @@ std::wstring TrimW(const std::wstring& s);
 
 std::string HexEncode(const unsigned char* data, size_t len);
 bool HexDecode(const std::string& hex, std::vector<unsigned char>& out);
+std::string Base64Encode(const std::string& data);
+bool Base64Decode(const std::string& text, std::string& out);
 
 std::wstring GetAppDataDir();
 std::wstring JoinPathW(const std::wstring& a, const std::wstring& b);

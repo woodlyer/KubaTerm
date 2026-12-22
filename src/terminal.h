@@ -31,6 +31,7 @@ public:
     void selectAll();
     void clearScrollback();
     void resetTerminal();
+    bool findText(const std::wstring& text, bool findNext);
 
 private:
     struct Impl;

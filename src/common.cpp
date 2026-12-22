@@ -150,6 +150,63 @@ bool HexDecode(const std::string& hex, std::vector<unsigned char>& out) {
     return true;
 }
 
+
+std::string Base64Encode(const std::string& data) {
+    static const char* tbl = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((data.size() + 2) / 3) * 4);
+    size_t i = 0;
+    while (i + 2 < data.size()) {
+        unsigned v = ((unsigned char)data[i] << 16) | ((unsigned char)data[i + 1] << 8) | (unsigned char)data[i + 2];
+        out.push_back(tbl[(v >> 18) & 63]);
+        out.push_back(tbl[(v >> 12) & 63]);
+        out.push_back(tbl[(v >> 6) & 63]);
+        out.push_back(tbl[v & 63]);
+        i += 3;
+    }
+    if (i + 1 == data.size()) {
+        unsigned v = (unsigned char)data[i] << 16;
+        out.push_back(tbl[(v >> 18) & 63]);
+        out.push_back(tbl[(v >> 12) & 63]);
+        out += "==";
+    } else if (i + 2 == data.size()) {
+        unsigned v = ((unsigned char)data[i] << 16) | ((unsigned char)data[i + 1] << 8);
+        out.push_back(tbl[(v >> 18) & 63]);
+        out.push_back(tbl[(v >> 12) & 63]);
+        out.push_back(tbl[(v >> 6) & 63]);
+        out.push_back('=');
+    }
+    return out;
+}
+
+bool Base64Decode(const std::string& text, std::string& out) {
+    out.clear();
+    auto val = [](char c) -> int {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        if (c == '+') return 62;
+        if (c == '/') return 63;
+        if (c == '=') return -2;
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') return -3;
+        return -1;
+    };
+    int buf = 0, bits = 0;
+    for (char c : text) {
+        int v = val(c);
+        if (v == -3) continue;
+        if (v == -2) break;
+        if (v < 0) return false;
+        buf = (buf << 6) | v;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back((char)((buf >> bits) & 0xFF));
+        }
+    }
+    return true;
+}
+
 std::wstring ExeDir() {
     wchar_t buf[MAX_PATH];
     GetModuleFileNameW(nullptr, buf, MAX_PATH);

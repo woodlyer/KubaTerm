@@ -133,10 +133,13 @@ void App::Impl::OnSftpResult(SftpResult* r) {
             if (s->sftpPending > 0) --s->sftpPending;
             if (r->ok) {
                 s->sf.status = Utf8ToWide(r->message);
-                if (r->opName != "Download" && s->sftp && s->sf.connected) {
+                bool isDownload = r->opName.rfind("Download", 0) == 0;
+                if (!isDownload && s->sftp && s->sf.connected) {
                     s->sftpPending++;
                     s->sftp->list(s->sf.path.empty() ? "." : s->sf.path);
                 }
+            } else if (r->message == "Transfer cancelled") {
+                s->sf.status = L"Transfer cancelled";
             } else {
                 s->sf.status = L"Error: " + Utf8ToWide(r->message);
             }
@@ -234,6 +237,19 @@ void App::Impl::ExecuteMenuCommand(int id) {
             break;
         case IDM_EDIT_SELECTALL:
             if (s && s->term) s->term->selectAll();
+            break;
+        case IDM_EDIT_FIND:
+            if (s && s->term) {
+                std::wstring q = lastFind_;
+                if (InputBox(hwnd_, L"Find", L"Find text (Enter finds next occurrence):", q)) {
+                    q = TrimW(q);
+                    if (!q.empty()) {
+                        bool next = (q == lastFind_);
+                        lastFind_ = q;
+                        if (!s->term->findText(q, next)) MessageBeep(MB_OK);
+                    }
+                }
+            }
             break;
         case IDM_EDIT_CLEAR:
             if (s && s->term) s->term->clearScrollback();

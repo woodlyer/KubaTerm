@@ -60,6 +60,7 @@ struct App::Impl {
 
     bool hasPrefill_ = false;
     bool autoConnect_ = false;
+    std::wstring lastFind_;
     SessionConfig prefill_;
 
     Impl();
@@ -682,6 +683,24 @@ void App::Impl::SetupSftpCallbacks() {
         if (IsActive(s)) UpdateSftpPanelForActive();
         UpdateStatusBar();
     };
+    sftpPanel_->onDownloadDir = [this](const std::string& remoteDir, const std::wstring& localDir) {
+        Session* s = ActiveSession();
+        if (!s || !s->sf.connected || !s->sftp) return;
+        s->sftpPending++;
+        s->sf.busy = true;
+        s->sf.status = L"Downloading folder " + Utf8ToWide(RemoteBaseName(remoteDir)) + L"...";
+        s->sftp->downloadDir(remoteDir, localDir);
+        if (IsActive(s)) UpdateSftpPanelForActive();
+        UpdateStatusBar();
+    };
+    sftpPanel_->onCancel = [this]() {
+        Session* s = ActiveSession();
+        if (!s || !s->sftp) return;
+        s->sf.status = L"Cancelling...";
+        s->sftp->cancel();
+        if (IsActive(s)) UpdateSftpPanelForActive();
+        UpdateStatusBar();
+    };
     sftpPanel_->onMkdir = [this](const std::string& path) {
         Session* s = ActiveSession();
         if (!s || !s->sf.connected || !s->sftp) return;
@@ -739,6 +758,7 @@ void App::Impl::ParsePrefill() {
         if (arg == L"--password" && i + 1 < argc) { prefill_.password = argv[++i]; continue; }
         if (arg == L"--port" && i + 1 < argc) { int p = _wtoi(argv[++i]); if (p > 0 && p <= 65535) prefill_.port = p; continue; }
         if (arg == L"--key" && i + 1 < argc) { prefill_.keyfile = argv[++i]; continue; }
+        if (arg == L"--agent") { prefill_.useAgent = true; continue; }
         if (arg == L"--passphrase" && i + 1 < argc) { prefill_.passphrase = argv[++i]; continue; }
         if (arg == L"--name" && i + 1 < argc) { prefill_.name = argv[++i]; continue; }
         if (arg == L"--bs" && i + 1 < argc) { std::wstring v = ToLowerW(argv[++i]); prefill_.backspace = (v == L"bs" || v == L"^h" || v == L"8") ? 1 : 0; continue; }

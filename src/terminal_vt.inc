@@ -98,6 +98,16 @@ void Terminal::Impl::resetTerminal() {
     for (int i = 8; i < cols_; i += 8) tabStops_[(size_t)i] = 1;
     hasSelection_ = false;
     selecting_ = false;
+    mouseMode_ = 0;
+    mouseSgr_ = false;
+    mouseFocus_ = false;
+    mouseButtonDown_ = false;
+    mouseButton_ = -1;
+    lastMouseCol_ = -1;
+    lastMouseRow_ = -1;
+    searchNeedle_.clear();
+    searchNextLine_ = 0;
+    searchNextCol_ = 0;
     imeComposing_ = false;
     imeComp_.clear();
     highSurrogate_ = 0;
@@ -606,6 +616,48 @@ void Terminal::Impl::oscFinish() {
     if (osc_.rfind("0;", 0) == 0 || osc_.rfind("2;", 0) == 0) {
         std::wstring title = Utf8ToWide(osc_.substr(2));
         if (onTitle_) onTitle_(title);
+    } else if (osc_.rfind("52;", 0) == 0) {
+        size_t semi = osc_.find(';', 3);
+        if (semi != std::string::npos) {
+            std::string data = osc_.substr(semi + 1);
+            if (data == "?") {
+                std::string text;
+                if (hwnd_ && OpenClipboard(hwnd_)) {
+                    HANDLE h = GetClipboardData(CF_UNICODETEXT);
+                    if (h) {
+                        const wchar_t* p = (const wchar_t*)GlobalLock(h);
+                        if (p) {
+                            text = WideToUtf8(p);
+                            GlobalUnlock(h);
+                        }
+                    }
+                    CloseClipboard();
+                }
+                sendBytes(std::string("\x1b]52;c;") + Base64Encode(text) + "\x07");
+            } else {
+                std::string dec;
+                if (Base64Decode(data, dec)) {
+                    if (dec.size() > 2 * 1024 * 1024) dec.resize(2 * 1024 * 1024);
+                    std::wstring w = Utf8ToWide(dec);
+                    if (hwnd_ && OpenClipboard(hwnd_)) {
+                        EmptyClipboard();
+                        size_t bytes = (w.size() + 1) * sizeof(wchar_t);
+                        HGLOBAL hm = GlobalAlloc(GMEM_MOVEABLE, bytes);
+                        if (hm) {
+                            void* ptr = GlobalLock(hm);
+                            if (ptr) {
+                                memcpy(ptr, w.c_str(), bytes);
+                                GlobalUnlock(hm);
+                                SetClipboardData(CF_UNICODETEXT, hm);
+                            } else {
+                                GlobalFree(hm);
+                            }
+                        }
+                        CloseClipboard();
+                    }
+                }
+            }
+        }
     }
     osc_.clear();
 }
@@ -685,6 +737,11 @@ void Terminal::Impl::setPrivateMode(int mode, bool on) {
             break;
         case 1049: setAlt(on, true); break;
         case 2004: bracketedPaste_ = on; break;
+        case 1000: if (on) mouseMode_ = 1; else if (mouseMode_ == 1) mouseMode_ = 0; break;
+        case 1002: if (on) mouseMode_ = 2; else if (mouseMode_ == 2) mouseMode_ = 0; break;
+        case 1003: if (on) mouseMode_ = 3; else if (mouseMode_ == 3) mouseMode_ = 0; break;
+        case 1004: mouseFocus_ = on; break;
+        case 1006: mouseSgr_ = on; break;
         default: break;
     }
     dirty_ = true;
