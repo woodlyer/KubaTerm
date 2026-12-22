@@ -110,6 +110,7 @@ struct App::Impl {
     void StopSftp(Session* s);
     void CloseSession(int idx);
     void DisconnectActive();
+    void ReconnectActive();
     void ActivateSession(int idx);
     void FocusActive();
     void MenuNewSession();
@@ -408,10 +409,14 @@ void App::Impl::UpdateStatusBar() {
         return;
     }
     std::wstring hostPort = s->cfg.host + L":" + std::to_wstring(s->cfg.port);
+    std::wstring route;
+    if (s->cfg.useJump && !s->cfg.jumpHost.empty()) route += L" [jump]";
+    if (s->cfg.proxyType == 1) route += L" [socks5]";
+    else if (s->cfg.proxyType == 2) route += L" [http-proxy]";
     std::wstring part0;
-    if (s->connected) part0 = L"Connected: " + s->cfg.username + L"@" + hostPort;
-    else if (s->connecting) part0 = L"Connecting: " + s->cfg.username + L"@" + hostPort;
-    else part0 = L"Disconnected: " + s->cfg.username + L"@" + hostPort;
+    if (s->connected) part0 = L"Connected: " + s->cfg.username + L"@" + hostPort + route;
+    else if (s->connecting) part0 = L"Connecting: " + s->cfg.username + L"@" + hostPort + route;
+    else part0 = L"Disconnected: " + s->cfg.username + L"@" + hostPort + route;
     setPart(0, part0);
     int cols = s->term ? s->term->cols() : 0;
     int rows = s->term ? s->term->rows() : 0;
@@ -508,7 +513,7 @@ void App::Impl::PaintTabs(HDC dc, const RECT& rc) {
         DrawTextW(dc, L"\u00D7", 1, &crCopy, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
     }
 
-    // Plus button (MobaXterm-style light rounded box)
+    // Plus button (light rounded box)
     HPEN pp = CreatePen(PS_SOLID, 1, RGB(185, 185, 185));
     HBRUSH pb = CreateSolidBrush(RGB(235, 235, 235));
     HGDIOBJ oldPen = SelectObject(dc, pp);
@@ -714,6 +719,35 @@ void App::Impl::DisconnectActive() {
     UpdateStatusBar();
 }
 
+void App::Impl::ReconnectActive() {
+    Session* s = ActiveSession();
+    if (!s) return;
+    if (s->shell) { s->shell->stop(); s->shell.reset(); }
+    if (s->sftp) { s->sftp->stop(); s->sftp.reset(); }
+    s->connected = false;
+    s->connecting = true;
+    s->sftpPending = 0;
+    s->sf = SftpUiState{};
+    s->id = nextId_++;
+    s->wantSftp = s->cfg.showSftp;
+    if (s->term) {
+        s->term->resetTerminal();
+        s->term->setConnected(false);
+        s->term->setBackspaceMode(s->cfg.backspace);
+        s->term->appendSystem(L"Reconnecting to " + s->cfg.username + L"@" + s->cfg.host + L":" +
+                              std::to_wstring(s->cfg.port) + L" ...");
+    }
+    SshParams params = BuildSshParams(s->cfg, s->term ? s->term->cols() : 80,
+                                      s->term ? s->term->rows() : 24, config);
+    s->shell = std::make_unique<ShellConnection>(hwnd_, s->id, params);
+    s->shell->start();
+    UpdateTabBar();
+    UpdateStatusBar();
+    RefreshSidebar();
+    if (IsActive(s)) UpdateSftpPanelForActive();
+    FocusActive();
+}
+
 void App::Impl::ActivateSession(int idx) {
     if (idx < 0 || idx >= (int)sessions_.size()) return;
     if (idx == activeIdx_) { FocusActive(); return; }
@@ -874,6 +908,38 @@ void App::Impl::ParsePrefill() {
         if (arg == L"--key" && i + 1 < argc) { prefill_.keyfile = argv[++i]; continue; }
         if (arg == L"--agent") { prefill_.useAgent = true; continue; }
         if (arg == L"--passphrase" && i + 1 < argc) { prefill_.passphrase = argv[++i]; continue; }
+        if (arg == L"--proxy" && i + 1 < argc) {
+            std::wstring v = ToLowerW(argv[++i]);
+            prefill_.proxyType = (v == L"socks5" || v == L"socks") ? 1 : ((v == L"http" || v == L"https") ? 2 : 0);
+            continue;
+        }
+        if (arg == L"--proxy-host" && i + 1 < argc) { prefill_.proxyHost = argv[++i]; continue; }
+        if (arg == L"--proxy-port" && i + 1 < argc) { int p = _wtoi(argv[++i]); if (p > 0 && p <= 65535) prefill_.proxyPort = p; continue; }
+        if (arg == L"--proxy-user" && i + 1 < argc) { prefill_.proxyUser = argv[++i]; continue; }
+        if (arg == L"--proxy-pass" && i + 1 < argc) { prefill_.proxyPass = argv[++i]; continue; }
+        if (arg == L"--jump" && i + 1 < argc) {
+            std::wstring rest = argv[++i];
+            prefill_.useJump = true;
+            prefill_.jumpPort = 22;
+            size_t at = rest.find_last_of(L'@');
+            if (at != std::wstring::npos) {
+                prefill_.jumpUser = rest.substr(0, at);
+                rest = rest.substr(at + 1);
+            }
+            size_t colon = rest.rfind(L':');
+            if (colon != std::wstring::npos) {
+                int p = _wtoi(rest.substr(colon + 1).c_str());
+                if (p > 0 && p <= 65535) { prefill_.jumpPort = p; rest = rest.substr(0, colon); }
+            }
+            prefill_.jumpHost = rest;
+            continue;
+        }
+        if (arg == L"--jump-port" && i + 1 < argc) { int p = _wtoi(argv[++i]); if (p > 0 && p <= 65535) prefill_.jumpPort = p; continue; }
+        if (arg == L"--jump-user" && i + 1 < argc) { prefill_.jumpUser = argv[++i]; continue; }
+        if (arg == L"--jump-pass" && i + 1 < argc) { prefill_.jumpPassword = argv[++i]; prefill_.jumpAuth = 0; continue; }
+        if (arg == L"--jump-key" && i + 1 < argc) { prefill_.jumpKeyfile = argv[++i]; prefill_.jumpAuth = 1; continue; }
+        if (arg == L"--jump-passphrase" && i + 1 < argc) { prefill_.jumpPassphrase = argv[++i]; continue; }
+        if (arg == L"--jump-agent") { prefill_.jumpAuth = 2; continue; }
         if (arg == L"--name" && i + 1 < argc) { prefill_.name = argv[++i]; continue; }
         if (arg == L"--bs" && i + 1 < argc) { std::wstring v = ToLowerW(argv[++i]); prefill_.backspace = (v == L"bs" || v == L"^h" || v == L"8") ? 1 : 0; continue; }
         if (arg == L"--no-sftp") { prefill_.showSftp = false; continue; }

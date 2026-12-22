@@ -12,6 +12,23 @@ struct SessionConfig {
     int backspace = 0;      // 0 = send DEL (0x7F), 1 = send BS (0x08 / ^H)
     bool showSftp = true;
     bool useAgent = false;  // authenticate via SSH agent (Pageant / OpenSSH ssh-agent)
+
+    // Proxy (SOCKS5 or HTTP CONNECT) used to reach the jump host, or the target if no jump host
+    int proxyType = 0;      // 0 = none, 1 = SOCKS5, 2 = HTTP CONNECT
+    std::wstring proxyHost;
+    int proxyPort = 0;
+    std::wstring proxyUser;
+    std::wstring proxyPass;
+
+    // SSH jump host (bastion)
+    bool useJump = false;
+    std::wstring jumpHost;
+    int jumpPort = 22;
+    std::wstring jumpUser;
+    int jumpAuth = 0;       // 0 = password / keyboard-interactive, 1 = public key, 2 = SSH agent
+    std::wstring jumpPassword;
+    std::wstring jumpKeyfile;
+    std::wstring jumpPassphrase;
 };
 
 struct AppConfig {

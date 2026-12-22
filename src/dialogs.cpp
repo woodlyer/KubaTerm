@@ -29,6 +29,59 @@ static void CenterDialog(HWND dlg) {
     SetWindowPos(dlg, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
 }
 
+static const int kPageBasic[] = {
+    IDC_STATIC_NAME, IDC_NAME, IDC_STATIC_HOST, IDC_HOST, IDC_STATIC_PORT, IDC_PORT,
+    IDC_STATIC_USER, IDC_USER, IDC_STATIC_AUTH, IDC_AUTH, IDC_STATIC_PASSWORD, IDC_PASSWORD,
+    IDC_STATIC_KEY, IDC_KEYFILE, IDC_BROWSEKEY, IDC_STATIC_PASS, IDC_PASSPHRASE, IDC_BASIC_HINT
+};
+static const int kPageNetwork[] = {
+    IDC_GROUP_JUMP, IDC_JUMP_EN, IDC_STATIC_JHOST, IDC_JUMP_HOST, IDC_STATIC_JPORT, IDC_JUMP_PORT,
+    IDC_STATIC_JUSER, IDC_JUMP_USER, IDC_STATIC_JAUTH, IDC_JUMP_AUTH, IDC_STATIC_JPASS, IDC_JUMP_PASSWORD,
+    IDC_STATIC_JKEY, IDC_JUMP_KEYFILE, IDC_JUMP_BROWSEKEY, IDC_STATIC_JKEYPASS, IDC_JUMP_PASSPHRASE,
+    IDC_GROUP_PROXY, IDC_STATIC_PTYPE, IDC_PROXY_TYPE, IDC_STATIC_PHOST, IDC_PROXY_HOST,
+    IDC_STATIC_PPORT, IDC_PROXY_PORT, IDC_STATIC_PUSER, IDC_PROXY_USER, IDC_STATIC_PPASS, IDC_PROXY_PASS
+};
+static const int kPageTerminal[] = {
+    IDC_STATIC_BS, IDC_BACKSPACE, IDC_SHOWSFTP, IDC_TERM_HINT
+};
+
+static void ShowSessionPage(HWND dlg, int page) {
+    auto show = [&](const int* ids, size_t n, bool vis) {
+        for (size_t i = 0; i < n; ++i) {
+            HWND h = GetDlgItem(dlg, ids[i]);
+            if (h) ShowWindow(h, vis ? SW_SHOW : SW_HIDE);
+        }
+    };
+    show(kPageBasic, sizeof(kPageBasic) / sizeof(kPageBasic[0]), page == 0);
+    show(kPageNetwork, sizeof(kPageNetwork) / sizeof(kPageNetwork[0]), page == 1);
+    show(kPageTerminal, sizeof(kPageTerminal) / sizeof(kPageTerminal[0]), page == 2);
+}
+
+static void SelectSessionTab(HWND dlg, int page) {
+    SendDlgItemMessageW(dlg, IDC_TABS, TCM_SETCURSEL, (WPARAM)page, 0);
+    ShowSessionPage(dlg, page);
+}
+
+static void UpdateNetworkStates(HWND dlg) {
+    int proxySel = (int)SendDlgItemMessageW(dlg, IDC_PROXY_TYPE, CB_GETCURSEL, 0, 0);
+    bool p = proxySel > 0;
+    int proxyCtrl[] = {IDC_STATIC_PHOST, IDC_PROXY_HOST, IDC_STATIC_PPORT, IDC_PROXY_PORT,
+                       IDC_STATIC_PUSER, IDC_PROXY_USER, IDC_STATIC_PPASS, IDC_PROXY_PASS};
+    for (int id : proxyCtrl) {
+        HWND h = GetDlgItem(dlg, id);
+        if (h) EnableWindow(h, p);
+    }
+    bool j = IsDlgButtonChecked(dlg, IDC_JUMP_EN) == BST_CHECKED;
+    int jumpCtrl[] = {IDC_STATIC_JHOST, IDC_JUMP_HOST, IDC_STATIC_JPORT, IDC_JUMP_PORT,
+                      IDC_STATIC_JUSER, IDC_JUMP_USER, IDC_STATIC_JAUTH, IDC_JUMP_AUTH,
+                      IDC_STATIC_JPASS, IDC_JUMP_PASSWORD, IDC_STATIC_JKEY, IDC_JUMP_KEYFILE,
+                      IDC_JUMP_BROWSEKEY, IDC_STATIC_JKEYPASS, IDC_JUMP_PASSPHRASE};
+    for (int id : jumpCtrl) {
+        HWND h = GetDlgItem(dlg, id);
+        if (h) EnableWindow(h, j);
+    }
+}
+
 struct SessionsCtx {
     AppConfig* cfg = nullptr;
     std::vector<SessionConfig> items;
@@ -59,6 +112,22 @@ static void FillSessionFields(HWND dlg, SessionsCtx* ctx, const SessionConfig& s
     SendDlgItemMessageW(dlg, IDC_AUTH, CB_SETCURSEL, authSel, 0);
     SendDlgItemMessageW(dlg, IDC_BACKSPACE, CB_SETCURSEL, s.backspace ? 1 : 0, 0);
     CheckDlgButton(dlg, IDC_SHOWSFTP, s.showSftp ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(dlg, IDC_JUMP_EN, s.useJump ? BST_CHECKED : BST_UNCHECKED);
+    DlgSetText(dlg, IDC_JUMP_HOST, s.jumpHost);
+    DlgSetText(dlg, IDC_JUMP_PORT, std::to_wstring(s.jumpPort > 0 ? s.jumpPort : 22));
+    DlgSetText(dlg, IDC_JUMP_USER, s.jumpUser);
+    DlgSetText(dlg, IDC_JUMP_PASSWORD, s.jumpPassword);
+    DlgSetText(dlg, IDC_JUMP_KEYFILE, s.jumpKeyfile);
+    DlgSetText(dlg, IDC_JUMP_PASSPHRASE, s.jumpPassphrase);
+    int jumpAuth = std::max(0, std::min(2, s.jumpAuth));
+    SendDlgItemMessageW(dlg, IDC_JUMP_AUTH, CB_SETCURSEL, jumpAuth, 0);
+    int proxyType = std::max(0, std::min(2, s.proxyType));
+    SendDlgItemMessageW(dlg, IDC_PROXY_TYPE, CB_SETCURSEL, proxyType, 0);
+    DlgSetText(dlg, IDC_PROXY_HOST, s.proxyHost);
+    DlgSetText(dlg, IDC_PROXY_PORT, s.proxyPort > 0 ? std::to_wstring(s.proxyPort) : L"");
+    DlgSetText(dlg, IDC_PROXY_USER, s.proxyUser);
+    DlgSetText(dlg, IDC_PROXY_PASS, s.proxyPass);
+    UpdateNetworkStates(dlg);
     ctx->loading = false;
 }
 
@@ -82,26 +151,53 @@ static bool ReadSessionFields(HWND dlg, SessionConfig& s, bool validate) {
     int bsSel = (int)SendDlgItemMessageW(dlg, IDC_BACKSPACE, CB_GETCURSEL, 0, 0);
     s.backspace = (bsSel == 1) ? 1 : 0;
     s.showSftp = IsDlgButtonChecked(dlg, IDC_SHOWSFTP) == BST_CHECKED;
+
+    int proxySel = (int)SendDlgItemMessageW(dlg, IDC_PROXY_TYPE, CB_GETCURSEL, 0, 0);
+    if (proxySel < 0) proxySel = 0;
+    s.proxyType = proxySel;
+    s.proxyHost = TrimW(DlgGetText(dlg, IDC_PROXY_HOST));
+    s.proxyPort = _wtoi(DlgGetText(dlg, IDC_PROXY_PORT).c_str());
+    if (s.proxyPort < 0 || s.proxyPort > 65535) s.proxyPort = 0;
+    s.proxyUser = TrimW(DlgGetText(dlg, IDC_PROXY_USER));
+    s.proxyPass = DlgGetText(dlg, IDC_PROXY_PASS);
+
+    s.useJump = IsDlgButtonChecked(dlg, IDC_JUMP_EN) == BST_CHECKED;
+    s.jumpHost = TrimW(DlgGetText(dlg, IDC_JUMP_HOST));
+    s.jumpPort = _wtoi(DlgGetText(dlg, IDC_JUMP_PORT).c_str());
+    if (s.jumpPort <= 0 || s.jumpPort > 65535) s.jumpPort = 22;
+    s.jumpUser = TrimW(DlgGetText(dlg, IDC_JUMP_USER));
+    int jumpAuthSel = (int)SendDlgItemMessageW(dlg, IDC_JUMP_AUTH, CB_GETCURSEL, 0, 0);
+    if (jumpAuthSel < 0) jumpAuthSel = 0;
+    s.jumpAuth = jumpAuthSel;
+    s.jumpPassword = DlgGetText(dlg, IDC_JUMP_PASSWORD);
+    s.jumpKeyfile = TrimW(DlgGetText(dlg, IDC_JUMP_KEYFILE));
+    s.jumpPassphrase = DlgGetText(dlg, IDC_JUMP_PASSPHRASE);
+    if (s.jumpAuth != 1) {
+        s.jumpKeyfile.clear();
+        s.jumpPassphrase.clear();
+    }
+
+    auto fail = [&](int page, int focusId, const wchar_t* msg) -> bool {
+        SelectSessionTab(dlg, page);
+        UpdateNetworkStates(dlg);
+        MessageBoxW(dlg, msg, L"KubaTerm", MB_OK | MB_ICONWARNING);
+        HWND h = GetDlgItem(dlg, focusId);
+        if (h) SetFocus(h);
+        return false;
+    };
     if (validate) {
-        if (s.host.empty()) {
-            MessageBoxW(dlg, L"Please enter a host name or IP address.", L"KubaTerm", MB_OK | MB_ICONWARNING);
-            SetFocus(GetDlgItem(dlg, IDC_HOST));
-            return false;
+        if (s.host.empty()) return fail(0, IDC_HOST, L"Please enter a host name or IP address.");
+        if (s.username.empty()) return fail(0, IDC_USER, L"Please enter a username.");
+        if (authSel == 1 && s.keyfile.empty()) return fail(0, IDC_KEYFILE, L"Please choose a private key file.");
+        if (s.proxyType != 0) {
+            if (s.proxyHost.empty()) return fail(1, IDC_PROXY_HOST, L"Please enter the proxy host.");
+            if (s.proxyPort <= 0 || s.proxyPort > 65535) return fail(1, IDC_PROXY_PORT, L"Please enter a valid proxy port.");
         }
-        if (s.username.empty()) {
-            MessageBoxW(dlg, L"Please enter a username.", L"KubaTerm", MB_OK | MB_ICONWARNING);
-            SetFocus(GetDlgItem(dlg, IDC_USER));
-            return false;
-        }
-        if (authSel == 1 && s.keyfile.empty()) {
-            MessageBoxW(dlg, L"Please choose a private key file.", L"KubaTerm", MB_OK | MB_ICONWARNING);
-            SetFocus(GetDlgItem(dlg, IDC_KEYFILE));
-            return false;
-        }
-        if (authSel == 2 && s.username.empty()) {
-            MessageBoxW(dlg, L"Please enter a username.", L"KubaTerm", MB_OK | MB_ICONWARNING);
-            SetFocus(GetDlgItem(dlg, IDC_USER));
-            return false;
+        if (s.useJump) {
+            if (s.jumpHost.empty()) return fail(1, IDC_JUMP_HOST, L"Please enter the jump host name or IP address.");
+            if (s.jumpPort <= 0 || s.jumpPort > 65535) return fail(1, IDC_JUMP_PORT, L"Please enter a valid jump host port.");
+            if (s.jumpUser.empty()) return fail(1, IDC_JUMP_USER, L"Please enter the jump host username.");
+            if (s.jumpAuth == 1 && s.jumpKeyfile.empty()) return fail(1, IDC_JUMP_KEYFILE, L"Please choose a private key file for the jump host.");
         }
         if (s.name.empty()) s.name = s.username + L"@" + s.host;
     }
@@ -158,8 +254,22 @@ static INT_PTR CALLBACK SessionsDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARA
             SendDlgItemMessageW(dlg, IDC_AUTH, CB_ADDSTRING, 0, (LPARAM)L"Password / keyboard-interactive");
             SendDlgItemMessageW(dlg, IDC_AUTH, CB_ADDSTRING, 0, (LPARAM)L"Public key");
             SendDlgItemMessageW(dlg, IDC_AUTH, CB_ADDSTRING, 0, (LPARAM)L"SSH agent (Pageant / OpenSSH)");
+            SendDlgItemMessageW(dlg, IDC_JUMP_AUTH, CB_ADDSTRING, 0, (LPARAM)L"Password / keyboard-interactive");
+            SendDlgItemMessageW(dlg, IDC_JUMP_AUTH, CB_ADDSTRING, 0, (LPARAM)L"Public key");
+            SendDlgItemMessageW(dlg, IDC_JUMP_AUTH, CB_ADDSTRING, 0, (LPARAM)L"SSH agent (Pageant / OpenSSH)");
+            SendDlgItemMessageW(dlg, IDC_PROXY_TYPE, CB_ADDSTRING, 0, (LPARAM)L"None");
+            SendDlgItemMessageW(dlg, IDC_PROXY_TYPE, CB_ADDSTRING, 0, (LPARAM)L"SOCKS5");
+            SendDlgItemMessageW(dlg, IDC_PROXY_TYPE, CB_ADDSTRING, 0, (LPARAM)L"HTTP CONNECT");
             SendDlgItemMessageW(dlg, IDC_BACKSPACE, CB_ADDSTRING, 0, (LPARAM)L"DEL (^?) - xterm standard");
             SendDlgItemMessageW(dlg, IDC_BACKSPACE, CB_ADDSTRING, 0, (LPARAM)L"BS (^H) - legacy servers");
+            TCITEMW tabItem{};
+            tabItem.mask = TCIF_TEXT;
+            tabItem.pszText = (LPWSTR)L"Basic";
+            SendDlgItemMessageW(dlg, IDC_TABS, TCM_INSERTITEMW, 0, (LPARAM)&tabItem);
+            tabItem.pszText = (LPWSTR)L"Network";
+            SendDlgItemMessageW(dlg, IDC_TABS, TCM_INSERTITEMW, 1, (LPARAM)&tabItem);
+            tabItem.pszText = (LPWSTR)L"Terminal";
+            SendDlgItemMessageW(dlg, IDC_TABS, TCM_INSERTITEMW, 2, (LPARAM)&tabItem);
             RefreshSessionList(dlg, ctx, -1);
 
             if (!ctx->result.host.empty()) {
@@ -174,12 +284,38 @@ static INT_PTR CALLBACK SessionsDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARA
                 ctx->editing = -1;
                 FillSessionFields(dlg, ctx, DefaultNewSession(ctx->cfg));
             }
+            SelectSessionTab(dlg, 0);
+            UpdateNetworkStates(dlg);
             return TRUE;
+        }
+        case WM_NOTIFY: {
+            auto* nm = (NMHDR*)lParam;
+            if (nm && nm->idFrom == IDC_TABS && nm->code == TCN_SELCHANGE) {
+                int sel = (int)SendDlgItemMessageW(dlg, IDC_TABS, TCM_GETCURSEL, 0, 0);
+                ShowSessionPage(dlg, sel);
+                UpdateNetworkStates(dlg);
+                return TRUE;
+            }
+            break;
         }
         case WM_COMMAND: {
             int id = LOWORD(wParam);
             int code = HIWORD(wParam);
             if (!ctx) break;
+            if ((id == IDC_PROXY_TYPE && code == CBN_SELCHANGE) ||
+                (id == IDC_JUMP_EN && code == BN_CLICKED) ||
+                (id == IDC_JUMP_AUTH && code == CBN_SELCHANGE)) {
+                UpdateNetworkStates(dlg);
+                return TRUE;
+            }
+            if (id == IDC_JUMP_BROWSEKEY) {
+                std::wstring f = PickOpenFile(dlg, false, nullptr);
+                if (!f.empty()) {
+                    DlgSetText(dlg, IDC_JUMP_KEYFILE, f);
+                    SendDlgItemMessageW(dlg, IDC_JUMP_AUTH, CB_SETCURSEL, 1, 0);
+                }
+                return TRUE;
+            }
             if (id == IDC_SESSION_LIST && code == LBN_SELCHANGE) {
                 int sel = (int)SendDlgItemMessageW(dlg, IDC_SESSION_LIST, LB_GETCURSEL, 0, 0);
                 if (sel >= 0 && sel < (int)ctx->items.size()) {

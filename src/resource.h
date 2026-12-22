@@ -15,6 +15,7 @@
 #define IDM_SESSION_DISCONNECT 40004
 #define IDM_SESSION_CLOSE      40005
 #define IDM_SESSION_EXIT       40006
+#define IDM_SESSION_RECONNECT  40007
 
 #define IDM_EDIT_COPY          40101
 #define IDM_EDIT_PASTE         40102
@@ -47,6 +48,48 @@
 #define IDC_PASSPHRASE     1018
 #define IDC_BACKSPACE      1019
 #define IDC_SHOWSFTP       1020
+#define IDC_TABS           1030
+#define IDC_JUMP_EN        1031
+#define IDC_JUMP_HOST      1032
+#define IDC_JUMP_PORT      1033
+#define IDC_JUMP_USER      1034
+#define IDC_JUMP_AUTH      1035
+#define IDC_JUMP_PASSWORD  1036
+#define IDC_JUMP_KEYFILE   1037
+#define IDC_JUMP_BROWSEKEY 1038
+#define IDC_JUMP_PASSPHRASE 1039
+#define IDC_PROXY_TYPE     1040
+#define IDC_PROXY_HOST     1041
+#define IDC_PROXY_PORT     1042
+#define IDC_PROXY_USER     1043
+#define IDC_PROXY_PASS     1044
+
+// Session dialog static labels / page markers
+#define IDC_STATIC_NAME     1301
+#define IDC_STATIC_HOST     1302
+#define IDC_STATIC_PORT     1303
+#define IDC_STATIC_USER     1304
+#define IDC_STATIC_AUTH     1305
+#define IDC_STATIC_PASSWORD 1306
+#define IDC_STATIC_KEY      1307
+#define IDC_STATIC_PASS     1308
+#define IDC_BASIC_HINT      1309
+#define IDC_GROUP_JUMP      1320
+#define IDC_STATIC_JHOST    1321
+#define IDC_STATIC_JPORT    1322
+#define IDC_STATIC_JUSER    1323
+#define IDC_STATIC_JAUTH    1324
+#define IDC_STATIC_JPASS    1325
+#define IDC_STATIC_JKEY     1326
+#define IDC_STATIC_JKEYPASS 1327
+#define IDC_GROUP_PROXY     1328
+#define IDC_STATIC_PTYPE    1329
+#define IDC_STATIC_PHOST    1330
+#define IDC_STATIC_PPORT    1331
+#define IDC_STATIC_PUSER    1332
+#define IDC_STATIC_PPASS    1333
+#define IDC_STATIC_BS       1340
+#define IDC_TERM_HINT       1341
 
 // Settings controls
 #define IDC_SET_FONT          1101

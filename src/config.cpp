@@ -189,6 +189,23 @@ void AppConfig::load() {
         if (sc.backspace != 0 && sc.backspace != 1) sc.backspace = defaultBackspace;
         sc.showSftp = get("showsftp") != L"0";
         sc.useAgent = get("useagent") == L"1";
+        sc.proxyType = atoi(WideToUtf8(get("proxytype")).c_str());
+        if (sc.proxyType < 0 || sc.proxyType > 2) sc.proxyType = 0;
+        sc.proxyHost = get("proxyhost");
+        sc.proxyPort = atoi(WideToUtf8(get("proxyport")).c_str());
+        if (sc.proxyPort < 0 || sc.proxyPort > 65535) sc.proxyPort = 0;
+        sc.proxyUser = get("proxyuser");
+        sc.proxyPass = DecryptPassword(get("proxypass"));
+        sc.useJump = get("usejump") == L"1";
+        sc.jumpHost = get("jumphost");
+        sc.jumpPort = atoi(WideToUtf8(get("jumpport")).c_str());
+        if (sc.jumpPort <= 0 || sc.jumpPort > 65535) sc.jumpPort = 22;
+        sc.jumpUser = get("jumpuser");
+        sc.jumpAuth = atoi(WideToUtf8(get("jumpauth")).c_str());
+        if (sc.jumpAuth < 0 || sc.jumpAuth > 2) sc.jumpAuth = 0;
+        sc.jumpPassword = DecryptPassword(get("jumppass"));
+        sc.jumpKeyfile = get("jumpkeyfile");
+        sc.jumpPassphrase = DecryptPassword(get("jumppassphrase"));
         if (!sc.host.empty()) sessions.push_back(sc);
     }
 }
@@ -234,6 +251,19 @@ void AppConfig::save() {
         addLine(L"backspace=" + std::to_wstring(s.backspace));
         addLine(L"showsftp=" + std::wstring(s.showSftp ? L"1" : L"0"));
         addLine(L"useagent=" + std::wstring(s.useAgent ? L"1" : L"0"));
+        addLine(L"proxytype=" + std::to_wstring(s.proxyType));
+        addLine(L"proxyhost=" + Utf8ToWide(EncodeVal(s.proxyHost)));
+        addLine(L"proxyport=" + std::to_wstring(s.proxyPort));
+        addLine(L"proxyuser=" + Utf8ToWide(EncodeVal(s.proxyUser)));
+        addLine(L"proxypass=" + Utf8ToWide(EncodeVal(EncryptPassword(s.proxyPass))));
+        addLine(L"usejump=" + std::wstring(s.useJump ? L"1" : L"0"));
+        addLine(L"jumphost=" + Utf8ToWide(EncodeVal(s.jumpHost)));
+        addLine(L"jumpport=" + std::to_wstring(s.jumpPort));
+        addLine(L"jumpuser=" + Utf8ToWide(EncodeVal(s.jumpUser)));
+        addLine(L"jumpauth=" + std::to_wstring(s.jumpAuth));
+        addLine(L"jumppass=" + Utf8ToWide(EncodeVal(EncryptPassword(s.jumpPassword))));
+        addLine(L"jumpkeyfile=" + Utf8ToWide(EncodeVal(s.jumpKeyfile)));
+        addLine(L"jumppassphrase=" + Utf8ToWide(EncodeVal(EncryptPassword(s.jumpPassphrase))));
         ++idx;
     }
 

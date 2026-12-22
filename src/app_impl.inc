@@ -43,7 +43,7 @@ int App::Impl::run(HINSTANCE hInst, int nCmdShow) {
 }
 
 // ===========================================================================
-// MobaXterm-style Left Icon Rail, Quick Connect & User Sessions Sidebar
+// Left icon rail, quick connect and user sessions sidebar
 // ===========================================================================
 bool App::Impl::IsSavedSessionConnected(const SessionConfig& sc) const {
     for (const auto& sp : sessions_) {
@@ -102,16 +102,11 @@ void App::Impl::HandleQuickConnectEnter() {
     }
     sc.host = rest;
     if (sc.host.empty()) return;
-    if (sc.username.empty()) {
-        sc.name = sc.host;
-        SessionConfig out;
-        if (ShowSessionsDialog(hwnd_, config, out, &sc)) {
-            RefreshSidebar();
-            OpenSession(out);
-        }
-    } else {
-        sc.name = sc.host + L" (" + sc.username + L")";
-        OpenSession(sc);
+    if (sc.username.empty()) sc.name = sc.host;
+    SessionConfig out;
+    if (ShowSessionsDialog(hwnd_, config, out, &sc)) {
+        RefreshSidebar();
+        OpenSession(out);
     }
     SetWindowTextW(quickEdit_, L"");
 }
@@ -376,6 +371,10 @@ void App::Impl::OnShellState(ShellStateMsg* msg) {
         s->connecting = false;
         if (s->term) s->term->setConnected(true);
         if (s->wantSftp && (!s->sftp || !s->sftp->isRunning())) StartSftp(s);
+        if (s->wantSftp && IsActive(s)) {
+            sidebarTab_ = 1;
+            Layout();
+        }
         UpdateTabBar();
         UpdateStatusBar();
         RefreshSidebar();
@@ -531,6 +530,7 @@ void App::Impl::UpdateSavedMenu() {
     Session* a = ActiveSession();
     EnableMenuItem(sm, IDM_SESSION_DISCONNECT,
                    MF_BYCOMMAND | ((a && a->connected) ? MF_ENABLED : MF_GRAYED));
+    EnableMenuItem(sm, IDM_SESSION_RECONNECT, MF_BYCOMMAND | (a ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(sm, IDM_SESSION_CLOSE, MF_BYCOMMAND | (a ? MF_ENABLED : MF_GRAYED));
     HMENU view = GetSubMenu(root, 2);
     if (view) CheckMenuItem(view, IDM_VIEW_SFTP, MF_BYCOMMAND | (showSftp_ ? MF_CHECKED : MF_UNCHECKED));
@@ -552,6 +552,9 @@ void App::Impl::ExecuteMenuCommand(int id) {
             break;
         case IDM_SESSION_DISCONNECT:
             DisconnectActive();
+            break;
+        case IDM_SESSION_RECONNECT:
+            ReconnectActive();
             break;
         case IDM_SESSION_CLOSE:
             if (s) CloseSession(activeIdx_);

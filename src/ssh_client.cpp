@@ -1,4 +1,3 @@
-;
 #include "ssh_client.h"
 #include <cstdlib>
 #include <cstring>
@@ -10,6 +9,24 @@ void InitNetwork() {
     WSAStartup(MAKEWORD(2, 2), &wsa);
     libssh2_init(0);
     done = true;
+}
+
+static void ResolveKeyPair(const std::wstring& keyfileW, std::string& privOut, std::string& pubOut) {
+    if (keyfileW.empty()) return;
+    std::wstring priv = keyfileW;
+    std::wstring pub = priv + L".pub";
+    if (priv.size() > 4 && ToLowerW(priv.substr(priv.size() - 4)) == L".pub") {
+        std::wstring cand = priv.substr(0, priv.size() - 4);
+        if (GetFileAttributesW(cand.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            priv = cand;
+            pub = cand + L".pub";
+        }
+    }
+    if (GetFileAttributesW(pub.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        pub = priv;
+    }
+    privOut = WideToUtf8(priv);
+    pubOut = WideToUtf8(pub);
 }
 
 SshParams BuildSshParams(const SessionConfig& cfg, int cols, int rows, const AppConfig& app) {
@@ -25,23 +42,30 @@ SshParams BuildSshParams(const SessionConfig& cfg, int cols, int rows, const App
     p.knownFp = ToLowerA(WideToUtf8(app.findKnownHost(cfg.host, cfg.port)));
     p.useAgent = cfg.useAgent;
 
-    if (!cfg.keyfile.empty()) {
-        std::wstring priv = cfg.keyfile;
-        std::wstring pub = priv + L".pub";
-        // If the user picked a .pub file, try the matching private key too.
-        if (priv.size() > 4 && ToLowerW(priv.substr(priv.size() - 4)) == L".pub") {
-            std::wstring cand = priv.substr(0, priv.size() - 4);
-            if (GetFileAttributesW(cand.c_str()) != INVALID_FILE_ATTRIBUTES) {
-                priv = cand;
-                pub = cand + L".pub";
-            }
-        }
-        if (GetFileAttributesW(pub.c_str()) == INVALID_FILE_ATTRIBUTES) {
-            pub = priv;
-        }
-        p.keyfile = WideToUtf8(priv);
-        p.keypub = WideToUtf8(pub);
+    if (!cfg.keyfile.empty() && !cfg.useAgent) {
+        ResolveKeyPair(cfg.keyfile, p.keyfile, p.keypub);
         p.passphrase = WideToUtf8(cfg.passphrase);
+    }
+
+    p.proxyType = cfg.proxyType;
+    p.proxyHost = WideToUtf8(cfg.proxyHost);
+    p.proxyPort = cfg.proxyPort;
+    p.proxyUser = WideToUtf8(cfg.proxyUser);
+    p.proxyPass = WideToUtf8(cfg.proxyPass);
+
+    p.useJump = cfg.useJump && !cfg.jumpHost.empty();
+    if (p.useJump) {
+        p.jumpHost = WideToUtf8(cfg.jumpHost);
+        p.jumpPort = cfg.jumpPort > 0 ? cfg.jumpPort : 22;
+        p.jumpUser = WideToUtf8(cfg.jumpUser);
+        p.jumpPassword = WideToUtf8(cfg.jumpPassword);
+        p.jumpUseAgent = (cfg.jumpAuth == 2);
+        if (cfg.jumpAuth == 1 && !cfg.jumpKeyfile.empty()) {
+            ResolveKeyPair(cfg.jumpKeyfile, p.jumpKeyfile, p.jumpKeypub);
+            p.jumpPassphrase = WideToUtf8(cfg.jumpPassphrase);
+        }
+        p.jumpHostKeyId = AppConfig::HostKeyId(cfg.jumpHost, p.jumpPort);
+        p.jumpKnownFp = ToLowerA(WideToUtf8(app.findKnownHost(cfg.jumpHost, p.jumpPort)));
     }
     return p;
 }
@@ -122,6 +146,173 @@ static SOCKET TcpConnect(const std::string& host, int port, int timeoutMs, std::
     return result;
 }
 
+static bool SendAllRaw(SOCKET s, const char* data, int len, std::string& err) {
+    int off = 0;
+    while (off < len) {
+        int n = send(s, data + off, len - off, 0);
+        if (n <= 0) {
+            err = "send failed" + FormatLastError(WSAGetLastError());
+            return false;
+        }
+        off += n;
+    }
+    return true;
+}
+
+static bool RecvExactRaw(SOCKET s, char* buf, int len, std::string& err) {
+    int off = 0;
+    while (off < len) {
+        int n = recv(s, buf + off, len - off, 0);
+        if (n <= 0) {
+            err = (n == 0) ? "connection closed by proxy" : ("recv failed" + FormatLastError(WSAGetLastError()));
+            return false;
+        }
+        off += n;
+    }
+    return true;
+}
+
+static SOCKET Socks5ProxyConnect(const SshParams& p, const std::string& destHost, int destPort, std::string& err) {
+    std::string perr;
+    SOCKET s = TcpConnect(p.proxyHost, p.proxyPort, 15000, perr);
+    if (s == INVALID_SOCKET) {
+        err = "SOCKS5 proxy " + p.proxyHost + ":" + std::to_string(p.proxyPort) + " - " + perr;
+        return INVALID_SOCKET;
+    }
+    auto fail = [&](const std::string& msg) -> SOCKET {
+        closesocket(s);
+        err = "SOCKS5 proxy: " + msg;
+        return INVALID_SOCKET;
+    };
+    bool hasAuth = !p.proxyUser.empty() || !p.proxyPass.empty();
+    unsigned char hello[4];
+    int hlen;
+    if (hasAuth) {
+        hello[0] = 5; hello[1] = 2; hello[2] = 0; hello[3] = 2; hlen = 4;
+    } else {
+        hello[0] = 5; hello[1] = 1; hello[2] = 0; hlen = 3;
+    }
+    if (!SendAllRaw(s, (const char*)hello, hlen, perr)) return fail(perr);
+    unsigned char resp[2];
+    if (!RecvExactRaw(s, (char*)resp, 1, perr)) return fail(perr);
+    if (resp[0] != 5) return fail("invalid protocol version");
+    if (!RecvExactRaw(s, (char*)&resp[1], 1, perr)) return fail(perr);
+    if (resp[1] == 0xFF) return fail("no acceptable authentication method");
+    if (resp[1] == 2) {
+        if (p.proxyUser.size() > 255 || p.proxyPass.size() > 255) return fail("username or password is too long");
+        std::string auth;
+        auth.push_back((char)1);
+        auth.push_back((char)p.proxyUser.size());
+        auth += p.proxyUser;
+        auth.push_back((char)p.proxyPass.size());
+        auth += p.proxyPass;
+        if (!SendAllRaw(s, auth.data(), (int)auth.size(), perr)) return fail(perr);
+        unsigned char ar[2];
+        if (!RecvExactRaw(s, (char*)ar, 2, perr)) return fail(perr);
+        if (ar[0] != 1 || ar[1] != 0) return fail("username/password authentication failed");
+    } else if (resp[1] != 0) {
+        return fail("unsupported authentication method");
+    }
+
+    std::string req;
+    req.push_back((char)5);
+    req.push_back((char)1);
+    req.push_back((char)0);
+    in_addr a4{};
+    in6_addr a6{};
+    if (inet_pton(AF_INET, destHost.c_str(), &a4) == 1) {
+        req.push_back((char)1);
+        req.append((const char*)&a4, 4);
+    } else if (inet_pton(AF_INET6, destHost.c_str(), &a6) == 1) {
+        req.push_back((char)4);
+        req.append((const char*)&a6, 16);
+    } else {
+        if (destHost.size() > 255) return fail("destination host name is too long");
+        req.push_back((char)3);
+        req.push_back((char)destHost.size());
+        req += destHost;
+    }
+    req.push_back((char)((destPort >> 8) & 0xFF));
+    req.push_back((char)(destPort & 0xFF));
+    if (!SendAllRaw(s, req.data(), (int)req.size(), perr)) return fail(perr);
+    unsigned char reply[4];
+    if (!RecvExactRaw(s, (char*)reply, 4, perr)) return fail(perr);
+    if (reply[0] != 5) return fail("invalid reply version");
+    if (reply[1] != 0) {
+        static const char* reasons[] = {
+            "succeeded", "general SOCKS server failure", "not allowed by ruleset",
+            "network unreachable", "host unreachable", "connection refused",
+            "TTL expired", "command not supported", "address type not supported"
+        };
+        int code = reply[1];
+        const char* r = (code >= 0 && code <= 8) ? reasons[code] : "unknown error";
+        return fail("connect failed: " + std::string(r));
+    }
+    int skip = 0;
+    if (reply[3] == 1) skip = 4 + 2;
+    else if (reply[3] == 3) {
+        unsigned char l = 0;
+        if (!RecvExactRaw(s, (char*)&l, 1, perr)) return fail(perr);
+        skip = (int)l + 2;
+    } else if (reply[3] == 4) skip = 16 + 2;
+    else return fail("invalid address type in reply");
+    if (skip > 0) {
+        std::string discard((size_t)skip, '\0');
+        if (!RecvExactRaw(s, discard.data(), skip, perr)) return fail(perr);
+    }
+    return s;
+}
+
+static SOCKET HttpProxyConnect(const SshParams& p, const std::string& destHost, int destPort, std::string& err) {
+    std::string perr;
+    SOCKET s = TcpConnect(p.proxyHost, p.proxyPort, 15000, perr);
+    if (s == INVALID_SOCKET) {
+        err = "HTTP proxy " + p.proxyHost + ":" + std::to_string(p.proxyPort) + " - " + perr;
+        return INVALID_SOCKET;
+    }
+    auto fail = [&](const std::string& msg) -> SOCKET {
+        closesocket(s);
+        err = "HTTP proxy: " + msg;
+        return INVALID_SOCKET;
+    };
+    std::string authority = destHost;
+    if (authority.find(':') != std::string::npos && authority[0] != '[') authority = "[" + authority + "]";
+    authority += ":" + std::to_string(destPort);
+    std::string req = "CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority +
+                      "\r\nProxy-Connection: keep-alive\r\nUser-Agent: KubaTerm\r\n";
+    if (!p.proxyUser.empty() || !p.proxyPass.empty()) {
+        req += "Proxy-Authorization: Basic " + Base64Encode(p.proxyUser + ":" + p.proxyPass) + "\r\n";
+    }
+    req += "\r\n";
+    if (!SendAllRaw(s, req.data(), (int)req.size(), perr)) return fail(perr);
+    std::string header;
+    char ch = 0;
+    while (header.size() < 16384) {
+        int n = recv(s, &ch, 1, 0);
+        if (n <= 0) return fail(n == 0 ? "connection closed" : ("recv failed" + FormatLastError(WSAGetLastError())));
+        header.push_back(ch);
+        if (header.size() >= 4 && header.compare(header.size() - 4, 4, "\r\n\r\n") == 0) break;
+    }
+    if (header.size() < 12) return fail("invalid response");
+    size_t lineEnd = header.find("\r\n");
+    std::string statusLine = header.substr(0, lineEnd == std::string::npos ? header.size() : lineEnd);
+    int code = 0;
+    if (statusLine.rfind("HTTP/", 0) == 0) {
+        size_t sp = statusLine.find(' ');
+        if (sp != std::string::npos) code = atoi(statusLine.c_str() + sp + 1);
+    }
+    if (code < 200 || code >= 300) {
+        return fail("CONNECT failed: " + statusLine);
+    }
+    return s;
+}
+
+static SOCKET ConnectThroughProxy(const SshParams& p, const std::string& destHost, int destPort, std::string& err) {
+    if (p.proxyType == 1) return Socks5ProxyConnect(p, destHost, destPort, err);
+    if (p.proxyType == 2) return HttpProxyConnect(p, destHost, destPort, err);
+    return TcpConnect(destHost, destPort, 15000, err);
+}
+
 void KbdIntCallback(const char* name, int name_len, const char* instruction, int instruction_len,
                    int num_prompts, const LIBSSH2_USERAUTH_KBDINT_PROMPT* prompts,
                    LIBSSH2_USERAUTH_KBDINT_RESPONSE* responses, void** abstract) {
@@ -148,14 +339,18 @@ void KbdIntCallback(const char* name, int name_len, const char* instruction, int
 
 SshTransport::~SshTransport() { disconnect(); }
 
-std::string SshTransport::lastError() const {
-    if (!sess) return "SSH error";
+static std::string SessionError(LIBSSH2_SESSION* session) {
+    if (!session) return "SSH error";
     char* msg = nullptr;
     int len = 0;
-    int code = libssh2_session_last_error(sess, &msg, &len, 0);
+    int code = libssh2_session_last_error(session, &msg, &len, 0);
     std::string s = (msg && len > 0) ? std::string(msg, (size_t)len) : "SSH error";
     s += " (code " + std::to_string(code) + ")";
     return s;
+}
+
+std::string SshTransport::lastError() const {
+    return sess ? SessionError(sess) : "SSH error";
 }
 
 std::string SshTransport::errorMessage() const { return lastError(); }
@@ -252,11 +447,28 @@ static bool ConvertOpenSshKeyToPem(const std::string& keyfile, const std::string
     return true;
 }
 
+struct SshTransport::JumpRelay {
+    LIBSSH2_SESSION* sess = nullptr;
+    LIBSSH2_CHANNEL* channel = nullptr;
+    SOCKET jumpSock = INVALID_SOCKET;
+    SOCKET listenSock = INVALID_SOCKET;
+    SOCKET clientSock = INVALID_SOCKET;
+    std::thread thread;
+    std::atomic<bool> stop{false};
+    void run();
+};
+
 void SshTransport::disconnect() {
     if (sock != INVALID_SOCKET) {
         shutdown(sock, SD_BOTH);
         closesocket(sock);
         sock = INVALID_SOCKET;
+    }
+    if (jumpRelay_) {
+        jumpRelay_->stop.store(true);
+        if (jumpRelay_->thread.joinable()) jumpRelay_->thread.join();
+        delete jumpRelay_;
+        jumpRelay_ = nullptr;
     }
     if (sess) {
         libssh2_session_free(sess);
@@ -264,19 +476,20 @@ void SshTransport::disconnect() {
     }
 }
 
-bool SshTransport::verifyHostKey(const SshParams& p, HWND notify, std::string& err) {
-    const char* hash = libssh2_hostkey_hash(sess, LIBSSH2_HOSTKEY_HASH_SHA256);
+static bool VerifyHostKeyFor(LIBSSH2_SESSION* session, const std::wstring& hostW, int port,
+                             const std::string& knownFp, HWND notify, std::string& err) {
+    const char* hash = libssh2_hostkey_hash(session, LIBSSH2_HOSTKEY_HASH_SHA256);
     if (!hash) {
         err = "Unable to compute host key fingerprint";
         return false;
     }
     std::string fp = HexEncode((const unsigned char*)hash, 32);
-    std::string known = ToLowerA(p.knownFp);
+    std::string known = ToLowerA(knownFp);
     if (!known.empty() && known == fp) return true;
 
     HostKeyPrompt prompt;
-    prompt.host = Utf8ToWide(p.host);
-    prompt.port = p.port;
+    prompt.host = hostW;
+    prompt.port = port;
     std::wstring disp = L"SHA256:";
     for (int i = 0; i < 32; ++i) {
         if (i) disp += L":";
@@ -298,16 +511,29 @@ bool SshTransport::verifyHostKey(const SshParams& p, HWND notify, std::string& e
     return true;
 }
 
-bool SshTransport::authenticate(const SshParams& p, std::string& err) {
+bool SshTransport::verifyHostKey(const SshParams& p, HWND notify, std::string& err) {
+    return VerifyHostKeyFor(sess, Utf8ToWide(p.host), p.port, p.knownFp, notify, err);
+}
+
+struct AuthSpec {
+    std::string user;
+    std::string password;
+    std::string keyfile;
+    std::string keypub;
+    std::string passphrase;
+    bool useAgent = false;
+};
+
+static bool AuthenticateSession(LIBSSH2_SESSION* session, const AuthSpec& a, std::string& err) {
     bool ok = false;
     std::string triedErr;
 
-    char* methodsPtr = libssh2_userauth_list(sess, p.user.c_str(), (unsigned int)p.user.size());
+    char* methodsPtr = libssh2_userauth_list(session, a.user.c_str(), (unsigned int)a.user.size());
     std::string methods = methodsPtr ? methodsPtr : "";
 
-    if (p.useAgent) {
+    if (a.useAgent) {
         std::string agentErr = "SSH agent authentication failed";
-        LIBSSH2_AGENT* agent = libssh2_agent_init(sess);
+        LIBSSH2_AGENT* agent = libssh2_agent_init(session);
         if (!agent) {
             agentErr = "SSH agent init failed";
         } else {
@@ -324,7 +550,7 @@ bool SshTransport::authenticate(const SshParams& p, std::string& err) {
                         if (!ident) break;
                         prev = ident;
                         ++count;
-                        if (libssh2_agent_userauth(agent, p.user.c_str(), ident) == 0) {
+                        if (libssh2_agent_userauth(agent, a.user.c_str(), ident) == 0) {
                             ok = true;
                             break;
                         }
@@ -338,7 +564,7 @@ bool SshTransport::authenticate(const SshParams& p, std::string& err) {
             }
             libssh2_agent_free(agent);
         }
-        if (!ok && libssh2_userauth_authenticated(sess)) ok = true;
+        if (!ok && libssh2_userauth_authenticated(session)) ok = true;
         if (!ok) {
             err = agentErr;
             return false;
@@ -346,15 +572,15 @@ bool SshTransport::authenticate(const SshParams& p, std::string& err) {
         return true;
     }
 
-    if (!p.keyfile.empty()) {
-        std::string privPath = p.keyfile;
-        std::string passStr = p.passphrase;
+    if (!a.keyfile.empty()) {
+        std::string privPath = a.keyfile;
+        std::string passStr = a.passphrase;
         std::string convErr;
         bool convOk = true;
         bool converted = false;
-        if (IsOpenSshKeyFile(p.keyfile)) {
+        if (IsOpenSshKeyFile(a.keyfile)) {
             std::string pemPath;
-            if (ConvertOpenSshKeyToPem(p.keyfile, p.passphrase, pemPath, convErr)) {
+            if (ConvertOpenSshKeyToPem(a.keyfile, a.passphrase, pemPath, convErr)) {
                 privPath = pemPath;
                 passStr.clear();
                 converted = true;
@@ -365,12 +591,12 @@ bool SshTransport::authenticate(const SshParams& p, std::string& err) {
         if (convOk) {
             const char* pass = passStr.empty() ? nullptr : passStr.c_str();
             int rc = libssh2_userauth_publickey_fromfile_ex(
-                sess, p.user.c_str(), (unsigned int)p.user.size(),
-                p.keypub.c_str(), privPath.c_str(), pass);
+                session, a.user.c_str(), (unsigned int)a.user.size(),
+                a.keypub.c_str(), privPath.c_str(), pass);
             if (rc == 0) {
                 ok = true;
             } else {
-                triedErr = "Public key authentication failed: " + lastError();
+                triedErr = "Public key authentication failed: " + SessionError(session);
             }
             if (converted) DeleteFileW(Utf8ToWide(privPath).c_str());
         } else {
@@ -378,36 +604,36 @@ bool SshTransport::authenticate(const SshParams& p, std::string& err) {
         }
     }
 
-    if (!ok && !p.password.empty()) {
+    if (!ok && !a.password.empty()) {
         if (methods.empty() || methods.find("password") != std::string::npos) {
             int rc = libssh2_userauth_password_ex(
-                sess, p.user.c_str(), (unsigned int)p.user.size(),
-                p.password.c_str(), (unsigned int)p.password.size(), nullptr);
+                session, a.user.c_str(), (unsigned int)a.user.size(),
+                a.password.c_str(), (unsigned int)a.password.size(), nullptr);
             if (rc == 0) {
                 ok = true;
             } else {
-                triedErr = "Password authentication failed: " + lastError();
+                triedErr = "Password authentication failed: " + SessionError(session);
             }
         }
         if (!ok && (methods.empty() || methods.find("keyboard-interactive") != std::string::npos)) {
-            void** abstract = libssh2_session_abstract(sess);
-            if (abstract) *abstract = (void*)&p.password;
+            void** abstract = libssh2_session_abstract(session);
+            if (abstract) *abstract = (void*)&a.password;
             int rc = libssh2_userauth_keyboard_interactive_ex(
-                sess, p.user.c_str(), (unsigned int)p.user.size(), KbdIntCallback);
+                session, a.user.c_str(), (unsigned int)a.user.size(), KbdIntCallback);
             if (rc == 0) {
                 ok = true;
             } else {
-                triedErr = "Keyboard-interactive authentication failed: " + lastError();
+                triedErr = "Keyboard-interactive authentication failed: " + SessionError(session);
             }
         }
     }
 
-    if (!ok && libssh2_userauth_authenticated(sess)) ok = true;
+    if (!ok && libssh2_userauth_authenticated(session)) ok = true;
 
     if (!ok) {
         if (triedErr.empty()) {
-            if (p.keyfile.empty() && p.password.empty()) {
-                triedErr = "No password or private key supplied for user '" + p.user + "'";
+            if (a.keyfile.empty() && a.password.empty()) {
+                triedErr = "No password or private key supplied for user '" + a.user + "'";
             } else {
                 triedErr = "Authentication failed";
                 if (!methods.empty()) triedErr += " (server allows: " + methods + ")";
@@ -419,10 +645,240 @@ bool SshTransport::authenticate(const SshParams& p, std::string& err) {
     return true;
 }
 
+bool SshTransport::authenticate(const SshParams& p, std::string& err) {
+    AuthSpec a;
+    a.user = p.user;
+    a.password = p.password;
+    a.keyfile = p.keyfile;
+    a.keypub = p.keypub;
+    a.passphrase = p.passphrase;
+    a.useAgent = p.useAgent;
+    return AuthenticateSession(sess, a, err);
+}
+
+void SshTransport::JumpRelay::run() {
+    while (!stop.load()) {
+        fd_set rf;
+        FD_ZERO(&rf);
+        FD_SET(listenSock, &rf);
+        timeval tv{0, 100000};
+        int sel = select(0, &rf, nullptr, nullptr, &tv);
+        if (sel > 0 && FD_ISSET(listenSock, &rf)) {
+            clientSock = accept(listenSock, nullptr, nullptr);
+            break;
+        }
+    }
+    if (clientSock != INVALID_SOCKET) {
+        int nodelay = 1;
+        setsockopt(clientSock, IPPROTO_TCP, TCP_NODELAY, (char*)&nodelay, sizeof(nodelay));
+        std::string toChannel;
+        std::vector<char> buf(32768);
+        ULONGLONG lastKeep = GetTickCount64();
+        while (!stop.load()) {
+            bool broken = false;
+            while (!toChannel.empty()) {
+                ssize_t n = libssh2_channel_write(channel, toChannel.data(), toChannel.size());
+                if (n > 0) {
+                    toChannel.erase(0, (size_t)n);
+                } else if (n == LIBSSH2_ERROR_EAGAIN) {
+                    break;
+                } else {
+                    broken = true;
+                    break;
+                }
+            }
+            if (broken) break;
+            bool got = false;
+            for (int i = 0; i < 8; ++i) {
+                ssize_t n = libssh2_channel_read(channel, buf.data(), buf.size());
+                if (n > 0) {
+                    int off = 0;
+                    while (off < n) {
+                        int s = send(clientSock, buf.data() + off, (int)(n - off), 0);
+                        if (s <= 0) {
+                            broken = true;
+                            break;
+                        }
+                        off += s;
+                    }
+                    if (broken) break;
+                    got = true;
+                } else if (n == 0) {
+                    broken = true;
+                    break;
+                } else if (n == LIBSSH2_ERROR_EAGAIN) {
+                    break;
+                } else {
+                    broken = true;
+                    break;
+                }
+            }
+            if (broken) break;
+            if (libssh2_channel_eof(channel) == 1 && !got) break;
+
+            fd_set rfds, wfds;
+            FD_ZERO(&rfds);
+            FD_ZERO(&wfds);
+            FD_SET(clientSock, &rfds);
+            int dirs = libssh2_session_block_directions(sess);
+            if (dirs & LIBSSH2_SESSION_BLOCK_INBOUND) FD_SET(jumpSock, &rfds);
+            if ((dirs & LIBSSH2_SESSION_BLOCK_OUTBOUND) || !toChannel.empty()) FD_SET(jumpSock, &wfds);
+            timeval tv2{0, 50000};
+            int sel = select(0, &rfds, &wfds, nullptr, &tv2);
+            if (sel > 0 && FD_ISSET(clientSock, &rfds)) {
+                char tmp[16384];
+                int n = recv(clientSock, tmp, sizeof(tmp), 0);
+                if (n > 0) {
+                    toChannel.append(tmp, (size_t)n);
+                } else if (n == 0) {
+                    break;
+                } else if (WSAGetLastError() != WSAEWOULDBLOCK) {
+                    break;
+                }
+            }
+            ULONGLONG now = GetTickCount64();
+            if (now - lastKeep >= 15000) {
+                int secondsToNext = 0;
+                libssh2_keepalive_send(sess, &secondsToNext);
+                lastKeep = now;
+            }
+        }
+        if (clientSock != INVALID_SOCKET) {
+            closesocket(clientSock);
+            clientSock = INVALID_SOCKET;
+        }
+    }
+    stop.store(true);
+    if (listenSock != INVALID_SOCKET) {
+        closesocket(listenSock);
+        listenSock = INVALID_SOCKET;
+    }
+    if (channel) {
+        libssh2_channel_free(channel);
+        channel = nullptr;
+    }
+    if (sess) {
+        libssh2_session_free(sess);
+        sess = nullptr;
+    }
+    if (jumpSock != INVALID_SOCKET) {
+        closesocket(jumpSock);
+        jumpSock = INVALID_SOCKET;
+    }
+}
+
+bool SshTransport::connectJump(const SshParams& p, HWND notify, int& localPort, std::string& err) {
+    std::string jerr;
+    SOCKET js = ConnectThroughProxy(p, p.jumpHost, p.jumpPort, jerr);
+    if (js == INVALID_SOCKET) {
+        err = "Jump host " + p.jumpHost + ":" + std::to_string(p.jumpPort) + " - " + jerr;
+        return false;
+    }
+    LIBSSH2_SESSION* jsess = libssh2_session_init();
+    if (!jsess) {
+        closesocket(js);
+        err = "Jump host: libssh2_session_init failed";
+        return false;
+    }
+    libssh2_session_set_timeout(jsess, 30000);
+    libssh2_session_set_blocking(jsess, 1);
+    libssh2_session_method_pref(jsess, LIBSSH2_METHOD_KEX,
+        "curve25519-sha256,curve25519-sha256@libssh.org,"
+        "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,"
+        "diffie-hellman-group14-sha256,diffie-hellman-group14-sha1");
+    if (libssh2_session_handshake(jsess, js) != 0) {
+        err = "Jump host handshake failed: " + SessionError(jsess);
+        libssh2_session_free(jsess);
+        closesocket(js);
+        return false;
+    }
+    if (!VerifyHostKeyFor(jsess, Utf8ToWide(p.jumpHost), p.jumpPort, p.jumpKnownFp, notify, err)) {
+        libssh2_session_free(jsess);
+        closesocket(js);
+        return false;
+    }
+    AuthSpec ja;
+    ja.user = p.jumpUser;
+    ja.password = p.jumpPassword;
+    ja.keyfile = p.jumpKeyfile;
+    ja.keypub = p.jumpKeypub;
+    ja.passphrase = p.jumpPassphrase;
+    ja.useAgent = p.jumpUseAgent;
+    std::string aerr;
+    if (!AuthenticateSession(jsess, ja, aerr)) {
+        err = "Jump host authentication failed: " + aerr;
+        libssh2_session_free(jsess);
+        closesocket(js);
+        return false;
+    }
+    LIBSSH2_CHANNEL* ch = libssh2_channel_direct_tcpip_ex(jsess, p.host.c_str(), p.port, "127.0.0.1", 0);
+    if (!ch) {
+        err = "Jump host cannot reach " + p.host + ":" + std::to_string(p.port) + ": " + SessionError(jsess);
+        libssh2_session_free(jsess);
+        closesocket(js);
+        return false;
+    }
+    libssh2_session_set_blocking(jsess, 0);
+    libssh2_keepalive_config(jsess, 1, 30);
+
+    SOCKET ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (ls == INVALID_SOCKET) {
+        err = "Cannot create jump tunnel listener: " + FormatLastError(WSAGetLastError());
+        libssh2_channel_free(ch);
+        libssh2_session_free(jsess);
+        closesocket(js);
+        return false;
+    }
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    if (bind(ls, (sockaddr*)&addr, sizeof(addr)) != 0 || listen(ls, 1) != 0) {
+        err = "Cannot bind jump tunnel listener: " + FormatLastError(WSAGetLastError());
+        closesocket(ls);
+        libssh2_channel_free(ch);
+        libssh2_session_free(jsess);
+        closesocket(js);
+        return false;
+    }
+    sockaddr_in bound{};
+    int blen = sizeof(bound);
+    getsockname(ls, (sockaddr*)&bound, &blen);
+    localPort = ntohs(bound.sin_port);
+
+    JumpRelay* relay = new JumpRelay();
+    relay->sess = jsess;
+    relay->channel = ch;
+    relay->jumpSock = js;
+    relay->listenSock = ls;
+    JumpRelay* rp = relay;
+    relay->thread = std::thread([rp]() { rp->run(); });
+
+    std::string lerr;
+    sock = TcpConnect("127.0.0.1", localPort, 5000, lerr);
+    if (sock == INVALID_SOCKET) {
+        relay->stop.store(true);
+        relay->thread.join();
+        delete relay;
+        err = "Jump tunnel failed: " + lerr;
+        return false;
+    }
+    jumpRelay_ = relay;
+    return true;
+}
+
 bool SshTransport::connect(const SshParams& p, HWND notify, std::string& err) {
     disconnect();
-    sock = TcpConnect(p.host, p.port, 15000, err);
-    if (sock == INVALID_SOCKET) return false;
+    if (p.useJump) {
+        int localPort = 0;
+        if (!connectJump(p, notify, localPort, err)) {
+            disconnect();
+            return false;
+        }
+    } else {
+        sock = ConnectThroughProxy(p, p.host, p.port, err);
+        if (sock == INVALID_SOCKET) return false;
+    }
 
     sess = libssh2_session_init();
     if (!sess) {
@@ -432,7 +888,6 @@ bool SshTransport::connect(const SshParams& p, HWND notify, std::string& err) {
     }
     libssh2_session_set_timeout(sess, 30000);
     libssh2_session_set_blocking(sess, 1);
-    // Prefer modern KEX algorithms; avoids servers that reject DH group-exchange.
     libssh2_session_method_pref(sess, LIBSSH2_METHOD_KEX,
         "curve25519-sha256,curve25519-sha256@libssh.org,"
         "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,"

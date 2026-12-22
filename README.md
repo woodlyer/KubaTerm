@@ -21,6 +21,8 @@ KubaTerm 是一个轻量级 Windows 原生桌面 SSH 终端与 SFTP 客户端，
   - 密码、keyboard-interactive、公钥认证、ssh-agent 认证（Pageant / OpenSSH ssh-agent）。
   - 支持加密私钥和通行短语；支持 RSA/ECDSA PEM 私钥与 OpenSSH 格式私钥。
   - 主机密钥 SHA256 指纹校验（新主机确认、密钥变更警告），保存在本地配置中。
+  - **SSH 跳板（Jump Host / Bastion）**：支持经跳板机转发到目标主机，跳板支持密码、公钥（PEM / OpenSSH 格式自动转换）和 SSH agent 认证；跳板主机密钥同样做指纹校验。终端与 SFTP 均自动复用跳板链路。
+  - **代理支持**：SOCKS5（无认证或用户名/密码认证，支持 IPv4/IPv6/域名目标）与 HTTP CONNECT（可选 Basic 代理认证）。配置代理后用于连接跳板机；未配置跳板时直接代理连接目标。
   - PTY 协商内置 RFC 4254 `IUTF8=1` 与 `VERASE=0x7F` 并设置 `LANG=en_US.UTF-8`，避免远端 Linux 退格只删半个汉字。
   - 基于 `WSAEventSelect` + 唤醒事件的事件驱动 I/O（0ms 输入延迟、空闲 0% CPU 唤醒）、Keepalive、窗口尺寸自动同步、断网快速释放。
   - 现代 KEX 算法优先协商。
@@ -49,7 +51,8 @@ KubaTerm 是一个轻量级 Windows 原生桌面 SSH 终端与 SFTP 客户端，
 - 支持中文/UTF-8 文件名。
 
 ### 会话与配置
-- 会话管理器：新建、保存、删除、双击连接；密码通过 Windows DPAPI 加密存储。
+- 会话管理器：左侧会话侧栏 + 图标栏，支持快速连接过滤、双击/右键连接、编辑、删除；会话属性使用标签页（Basic / Network / Terminal），可配置跳板机与代理；密码、代理密码、跳板密码均通过 Windows DPAPI 加密存储。
+- 断线重连：`Ctrl+Shift+R` 或 Session > Reconnect，使用当前会话的代理/跳板/认证配置原地重连终端与 SFTP。
 - 设置对话框：字体、字号、回滚行数、默认退格模式、自动显示 SFTP、选择即复制、右键粘贴、退出确认。
 - 状态栏：连接状态、终端尺寸/UTF-8、当前退格模式、SFTP/传输状态。
 - 配置文件：`KubaTerm.ini`（与 `KubaTerm.exe` 同目录，首次启动自动生成）
@@ -68,6 +71,10 @@ D:\tmp\KubaTerm\bin\KubaTerm.exe
 ```text
 KubaTerm.exe [--host HOST] [--port PORT] [--user USER] [--password PASS]
              [--key PRIVATE_KEY] [--passphrase PASS] [--agent] [--bs del|bs]
+             [--proxy socks5|http|none] [--proxy-host HOST] [--proxy-port PORT]
+             [--proxy-user USER] [--proxy-pass PASS]
+             [--jump user@host[:port]] [--jump-port PORT] [--jump-user USER]
+             [--jump-pass PASS] [--jump-key FILE] [--jump-passphrase PASS] [--jump-agent]
              [--name SESSION_NAME] [--no-sftp] [--connect]
              [user@host[:port]]
 ```
@@ -87,6 +94,7 @@ KubaTerm.exe [--host HOST] [--port PORT] [--user USER] [--password PASS]
 
 - `Ctrl+Shift+N` 新建会话
 - `Ctrl+Shift+W` 关闭当前标签
+- `Ctrl+Shift+R` 重新连接当前会话
 - `Ctrl+Shift+C` 复制选区 / `Ctrl+Shift+V` 粘贴（也可用 `Ctrl+Insert` / `Shift+Insert`）
 - `Ctrl+Shift+F` 查找终端内容（再次确认相同文本查找下一个）
 - `F9` 切换 SFTP 面板
@@ -169,6 +177,7 @@ bin/
   - 受当前捆绑的 libssh2 WinCNG 后端限制，Ed25519 私钥文件无法直接签名；可改用 RSA/ECDSA 密钥、密码认证、加载到 ssh-agent，或将 `libssh2` 替换为 OpenSSL 3 后端版本。
 - 当前未渲染 Kitty 图形协议 / Sixel 图片（仅保留文本终端与标准 TUI 能力）。
 - SFTP 已支持目录递归上传/下载与取消传输；暂不支持编辑远程权限/属性和断点续传。
+- 网络链路目前支持单级 SSH 跳板（跳板本身可再经 SOCKS5/HTTP 代理访问），暂不支持多级跳板链和 ProxyJump 配置文件导入；代理仅用于 SSH/SFTP 连接，不支持 UDP 转发。
 - 仅实现 SSH 终端与 SFTP，不含 RDP/VNC/X11/FTP 等功能。
 - 配置保存在与 `KubaTerm.exe` 同目录的 `KubaTerm.ini`（便携模式），密码使用当前 Windows 用户的 DPAPI 加密。
 

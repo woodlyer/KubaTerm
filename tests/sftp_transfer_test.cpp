@@ -80,13 +80,33 @@ int wmain() {
     HWND sink = CreateWindowExW(0, L"GobaSftpSink", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, g_hInst, nullptr);
     if (!sink) { printf("FAIL sink window\n"); return 1; }
 
+    auto envStr = [](const char* name) -> std::string {
+        char buf[512];
+        buf[0] = 0;
+        DWORD n = GetEnvironmentVariableA(name, buf, sizeof(buf));
+        return n > 0 ? std::string(buf, n) : std::string();
+    };
+    auto envInt = [&](const char* name, int def) -> int {
+        std::string v = envStr(name);
+        return v.empty() ? def : atoi(v.c_str());
+    };
     SshParams p;
-    p.host = "127.0.0.1";
-    p.port = 2222;
+    p.host = envStr("KUBA_TEST_HOST").empty() ? "127.0.0.1" : envStr("KUBA_TEST_HOST");
+    p.port = envInt("KUBA_TEST_PORT", 2222);
     p.user = "test";
     p.password = "test";
-    p.hostKeyId = L"127.0.0.1:2222";
+    p.hostKeyId = L"127.0.0.1:2201";
     p.knownFp = "";
+    p.proxyType = envInt("KUBA_TEST_PROXY_TYPE", 0);
+    p.proxyHost = envStr("KUBA_TEST_PROXY_HOST");
+    p.proxyPort = envInt("KUBA_TEST_PROXY_PORT", 0);
+    p.proxyUser = envStr("KUBA_TEST_PROXY_USER");
+    p.proxyPass = envStr("KUBA_TEST_PROXY_PASS");
+    p.useJump = envInt("KUBA_TEST_JUMP", 0) != 0;
+    p.jumpHost = envStr("KUBA_TEST_JUMP_HOST");
+    p.jumpPort = envInt("KUBA_TEST_JUMP_PORT", 22);
+    p.jumpUser = envStr("KUBA_TEST_JUMP_USER");
+    p.jumpPassword = envStr("KUBA_TEST_JUMP_PASS");
 
     SftpClient client(sink, 42, p);
     client.start();
@@ -127,7 +147,7 @@ int wmain() {
     }
     printf("OK: upload (%s)\n", r.message.c_str());
 
-    std::wstring diskPath = L"D:\\tmp\\goba_sftp_root\\testdir\\\x4E0A\x4F20\x6587\x4EF6.txt";
+    std::wstring diskPath = L"D:\\tmp\\kuba_sftp_root\\testdir\\\x4E0A\x4F20\x6587\x4EF6.txt";
     std::string diskContent;
     if (!ReadFileAll(diskPath, diskContent) || diskContent != content) {
         printf("FAIL: uploaded file content mismatch at disk, len=%zu\n", diskContent.size());
@@ -151,7 +171,7 @@ int wmain() {
         printf("FAIL: rename: %s\n", r.message.c_str()); return 1;
     }
     std::string tmp;
-    if (!ReadFileAll(L"D:\\tmp\\goba_sftp_root\\testdir\\renamed.txt", tmp)) {
+    if (!ReadFileAll(L"D:\\tmp\\kuba_sftp_root\\testdir\\renamed.txt", tmp)) {
         printf("FAIL: renamed file not on disk\n"); return 1;
     }
     printf("OK: rename verified\n");
@@ -191,7 +211,7 @@ int wmain() {
         printf("FAIL: recursive upload: %s\n", r.message.c_str()); return 1;
     }
     std::string diskTmp;
-    std::wstring remoteDiskBase = L"D:\\tmp\\goba_sftp_root\\rec_" + pidStr;
+    std::wstring remoteDiskBase = L"D:\\tmp\\kuba_sftp_root\\rec_" + pidStr;
     if (!ReadFileAll(JoinPathW(JoinPathW(remoteDiskBase, L"sub1"), L"a.txt"), diskTmp) || diskTmp != "AAA" ||
         !ReadFileAll(JoinPathW(JoinPathW(remoteDiskBase, L"sub2"), L"b.txt"), diskTmp) || diskTmp != "BBB" ||
         !ReadFileAll(JoinPathW(remoteDiskBase, L"root.txt"), diskTmp) || diskTmp != "ROOT") {

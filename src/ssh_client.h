@@ -17,6 +17,26 @@ struct SshParams {
     std::wstring hostKeyId;
     std::string knownFp; // lowercase hex, empty if unknown
     bool useAgent = false;
+
+    // Proxy (SOCKS5 / HTTP CONNECT)
+    int proxyType = 0; // 0 none, 1 SOCKS5, 2 HTTP CONNECT
+    std::string proxyHost;
+    int proxyPort = 0;
+    std::string proxyUser;
+    std::string proxyPass;
+
+    // SSH jump host
+    bool useJump = false;
+    std::string jumpHost;
+    int jumpPort = 22;
+    std::string jumpUser;
+    std::string jumpPassword;
+    std::string jumpKeyfile;
+    std::string jumpKeypub;
+    std::string jumpPassphrase;
+    bool jumpUseAgent = false;
+    std::wstring jumpHostKeyId;
+    std::string jumpKnownFp;
 };
 
 SshParams BuildSshParams(const SessionConfig& cfg, int cols, int rows, const AppConfig& app);
@@ -49,8 +69,12 @@ public:
     std::string errorMessage() const;
 
 private:
+    struct JumpRelay;
+    JumpRelay* jumpRelay_ = nullptr;
+
     bool verifyHostKey(const SshParams& p, HWND notify, std::string& err);
     bool authenticate(const SshParams& p, std::string& err);
+    bool connectJump(const SshParams& p, HWND notify, int& localPort, std::string& err);
     std::string lastError() const;
 };
 

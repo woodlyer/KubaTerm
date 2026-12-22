@@ -420,7 +420,7 @@ void SftpPanel::Impl::layout() {
     MoveWindow(title_, m + 2, y, std::max(60, W - 2 * m - 2), 18, TRUE);
     y += 22;
 
-    // Single compact row of 24x24 icon buttons (like MobaXterm)
+    // Compact row of 24x24 icon buttons
     int x = m;
     const int bw = 24;
     const int bh = 24;

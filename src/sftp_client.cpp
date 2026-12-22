@@ -583,9 +583,9 @@ void SftpClient::run() {
         if (isTransfer) cancelRequested_.store(false);
     }
 
+    // Fast shutdown: do not wait on blocking close/disconnect during reconnect/tab close.
+    libssh2_session_set_blocking(tr.sess, 0);
     libssh2_sftp_shutdown(sftp);
-    libssh2_session_set_blocking(tr.sess, 1);
-    libssh2_session_disconnect_ex(tr.sess, SSH_DISCONNECT_BY_APPLICATION, "bye", "en");
     tr.disconnect();
     {
         auto r = std::make_unique<SftpResult>();
