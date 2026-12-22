@@ -23,7 +23,7 @@ struct AppConfig {
     bool copyOnSelect = false;
     bool confirmClose = true;
     bool rightClickPaste = false;
-    int sftpWidth = 340;
+    int sftpWidth = 260;
 
     std::map<std::wstring, std::wstring> knownHosts; // "host:port" -> fingerprint hex
     std::vector<SessionConfig> sessions;

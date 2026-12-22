@@ -78,4 +78,5 @@ private:
     std::atomic<int> pendingRows_{0};
     std::mutex inputMutex_;
     std::string inputBuf_;
+    HANDLE wakeEvent_ = nullptr;
 };

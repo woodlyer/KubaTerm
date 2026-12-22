@@ -10,6 +10,9 @@ struct SftpEntry {
     bool isLink = false;
     uint32_t mtime = 0;
     uint32_t perms = 0;
+    std::string owner;
+    std::string group;
+    std::string access;
 };
 
 struct SftpResult {

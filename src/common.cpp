@@ -226,7 +226,7 @@ std::wstring GetAppDataDir() {
         DWORD n = GetEnvironmentVariableW(L"APPDATA", buf, MAX_PATH);
         dir = n > 0 ? std::wstring(buf, n) : ExeDir();
     }
-    dir += L"\\GobaXterm";
+    dir += L"\\KubaTerm";
     CreateDirectoryW(dir.c_str(), nullptr);
     return dir;
 }

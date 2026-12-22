@@ -9,8 +9,13 @@
 #include <shellapi.h>
 #include <windowsx.h>
 
-static const wchar_t* kMainClass = L"GobaXtermMain";
-static const wchar_t* kTabClass = L"GobaXtermTabBar";
+static const wchar_t* kMainClass = L"KubaTermMain";
+static const wchar_t* kTabClass = L"KubaTermTabBar";
+static const wchar_t* kRailClass = L"KubaTermIconRail";
+static const wchar_t* kSessionsClass = L"KubaTermSessionsList";
+static const int IDC_QUICK_CONNECT = 29001;
+static const int kRailWidth = 34;
+static const int kTopBarHeight = 30;
 
 struct SftpUiState {
     bool connected = false;
@@ -40,12 +45,19 @@ struct App::Impl {
     HWND hwnd_ = nullptr;
     HWND tabBar_ = nullptr;
     HWND statusBar_ = nullptr;
+    HWND quickEdit_ = nullptr;
+    HWND railWnd_ = nullptr;
+    HWND sessionsWnd_ = nullptr;
+    WNDPROC origQuickProc_ = nullptr;
     AppConfig config;
     std::vector<std::unique_ptr<Session>> sessions_;
     int activeIdx_ = -1;
     int nextId_ = 1;
-    bool showSftp_ = true;
-    int sftpWidth_ = 340;
+    bool showSftp_ = true;       // controls left sidebar visibility
+    int sidebarTab_ = 0;         // 0 = Sessions, 1 = SFTP
+    int selectedSavedIdx_ = -1;  // index into config.sessions
+    std::wstring quickFilter_;
+    int sftpWidth_ = 260;
     bool draggingSplitter_ = false;
     HACCEL accel_ = nullptr;
     std::unique_ptr<SftpPanel> sftpPanel_;
@@ -78,8 +90,17 @@ struct App::Impl {
     bool IsActive(Session* s);
 
     void Layout();
+    void UpdateWindowTitle();
     void UpdateStatusBar();
     void UpdateTabBar();
+    void RefreshSidebar();
+    bool IsSavedSessionConnected(const SessionConfig& sc) const;
+    std::vector<int> FilteredSavedIndices() const;
+    void HandleQuickConnectEnter();
+    void PaintRail(HDC dc, const RECT& rc);
+    void OnRailClick(int x, int y);
+    void PaintSessionsList(HDC dc, const RECT& rc);
+    void OnSessionsClick(int x, int y, bool dblClick, bool rightClick);
     void ComputeTabRects(HDC dc, std::vector<RECT>& tabs, std::vector<RECT>& closes, RECT& plus);
     void PaintTabs(HDC dc, const RECT& rc);
     void OnTabMouse(int x, int y, bool middle);
@@ -109,6 +130,9 @@ struct App::Impl {
 
     static LRESULT CALLBACK MainWndProc(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK TabWndProc(HWND, UINT, WPARAM, LPARAM);
+    static LRESULT CALLBACK RailWndProc(HWND, UINT, WPARAM, LPARAM);
+    static LRESULT CALLBACK SessionsWndProc(HWND, UINT, WPARAM, LPARAM);
+    static LRESULT CALLBACK QuickEditProc(HWND, UINT, WPARAM, LPARAM);
 };
 
 App::App() : impl_(std::make_unique<Impl>()) {}
@@ -191,7 +215,7 @@ bool App::Impl::createMain(HINSTANCE hInst, int nCmdShow) {
         RegisterClassExW(&wc);
         registered = true;
     }
-    hwnd_ = CreateWindowExW(0, kMainClass, L"GobaXterm", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+    hwnd_ = CreateWindowExW(0, kMainClass, L"KubaTerm", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                             CW_USEDEFAULT, CW_USEDEFAULT, 1280, 800,
                             nullptr, nullptr, hInst, this);
     if (!hwnd_) return false;
@@ -206,8 +230,8 @@ bool App::Impl::createMain(HINSTANCE hInst, int nCmdShow) {
 }
 
 void App::Impl::createChildren() {
-    static bool tabReg = false;
-    if (!tabReg) {
+    static bool childRegs = false;
+    if (!childRegs) {
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof(wc);
         wc.style = CS_HREDRAW | CS_VREDRAW;
@@ -217,9 +241,34 @@ void App::Impl::createChildren() {
         wc.hbrBackground = nullptr;
         wc.lpszClassName = kTabClass;
         RegisterClassExW(&wc);
-        tabReg = true;
+
+        wc.lpfnWndProc = RailWndProc;
+        wc.lpszClassName = kRailClass;
+        RegisterClassExW(&wc);
+
+        wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
+        wc.lpfnWndProc = SessionsWndProc;
+        wc.lpszClassName = kSessionsClass;
+        RegisterClassExW(&wc);
+        childRegs = true;
     }
-    tabBar_ = CreateWindowExW(0, kTabClass, L"", WS_CHILD | WS_VISIBLE, 0, 0, 100, 32,
+
+    quickEdit_ = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+                                 WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+                                 0, 0, 200, 24, hwnd_, (HMENU)(INT_PTR)IDC_QUICK_CONNECT, g_hInst, nullptr);
+    if (quickEdit_) {
+        if (uiFont_) SendMessageW(quickEdit_, WM_SETFONT, (WPARAM)uiFont_, TRUE);
+        SendMessageW(quickEdit_, EM_SETCUEBANNER, TRUE, (LPARAM)L"Quick connect...");
+        SetWindowLongPtrW(quickEdit_, GWLP_USERDATA, (LONG_PTR)this);
+        origQuickProc_ = (WNDPROC)SetWindowLongPtrW(quickEdit_, GWLP_WNDPROC, (LONG_PTR)QuickEditProc);
+    }
+
+    railWnd_ = CreateWindowExW(0, kRailClass, L"", WS_CHILD | WS_VISIBLE,
+                               0, kTopBarHeight, kRailWidth, 400, hwnd_, nullptr, g_hInst, this);
+    sessionsWnd_ = CreateWindowExW(0, kSessionsClass, L"", WS_CHILD | WS_VISIBLE,
+                                   kRailWidth, kTopBarHeight, 220, 400, hwnd_, nullptr, g_hInst, this);
+
+    tabBar_ = CreateWindowExW(0, kTabClass, L"", WS_CHILD | WS_VISIBLE, 0, 0, 100, kTopBarHeight,
                               hwnd_, nullptr, g_hInst, this);
     statusBar_ = CreateWindowExW(0, STATUSCLASSNAMEW, L"",
                                  WS_CHILD | WS_VISIBLE,
@@ -230,8 +279,9 @@ void App::Impl::createChildren() {
     sftpPanel_->create(hwnd_, hwnd_);
     SetupSftpCallbacks();
     if (sftpPanel_->hwnd()) ShowWindow(sftpPanel_->hwnd(), SW_HIDE);
-    showSftp_ = config.autoSftp;
-    sftpWidth_ = config.sftpWidth;
+    showSftp_ = true;
+    sidebarTab_ = 0;
+    sftpWidth_ = std::max(200, config.sftpWidth);
 }
 
 Session* App::Impl::ActiveSession() {
@@ -259,43 +309,84 @@ void App::Impl::FocusActive() {
 // ===========================================================================
 // Layout / status / tabs
 // ===========================================================================
+void App::Impl::UpdateWindowTitle() {
+    if (!hwnd_) return;
+    Session* a = ActiveSession();
+    std::wstring t = a ? (a->title + L" - KubaTerm") : L"KubaTerm";
+    SetWindowTextW(hwnd_, t.c_str());
+}
+
+void App::Impl::RefreshSidebar() {
+    if (railWnd_) InvalidateRect(railWnd_, nullptr, FALSE);
+    if (sessionsWnd_) InvalidateRect(sessionsWnd_, nullptr, FALSE);
+}
+
 void App::Impl::Layout() {
     if (!hwnd_) return;
     RECT rc;
     GetClientRect(hwnd_, &rc);
     int W = rc.right - rc.left;
     int H = rc.bottom - rc.top;
-    int tabH = 32;
+    int tabH = kTopBarHeight;
     int statusH = 24;
-    if (tabBar_) MoveWindow(tabBar_, 0, 0, W, tabH, TRUE);
     if (statusBar_) MoveWindow(statusBar_, 0, H - statusH, W, statusH, TRUE);
 
     int contentY = tabH;
     int contentH = std::max(0, H - tabH - statusH);
-    Session* active = ActiveSession();
-    bool showPanel = showSftp_ && active != nullptr;
-    int panelW = showPanel ? sftpWidth_ : 0;
+    bool showSidebar = showSftp_;
+    int sideW = showSidebar ? std::max(180, std::min(W - 240, sftpWidth_)) : 0;
+    int gap = showSidebar ? 4 : 0;
 
+    if (quickEdit_) {
+        if (showSidebar) {
+            MoveWindow(quickEdit_, 4, 3, std::max(40, sideW - 6), tabH - 6, TRUE);
+            ShowWindow(quickEdit_, SW_SHOW);
+        } else {
+            ShowWindow(quickEdit_, SW_HIDE);
+        }
+    }
+    if (railWnd_) {
+        if (showSidebar) {
+            MoveWindow(railWnd_, 0, contentY, kRailWidth, contentH, TRUE);
+            ShowWindow(railWnd_, SW_SHOW);
+        } else {
+            ShowWindow(railWnd_, SW_HIDE);
+        }
+    }
+    int paneX = kRailWidth;
+    int paneW = std::max(0, sideW - kRailWidth);
+    if (sessionsWnd_) {
+        if (showSidebar && sidebarTab_ == 0) {
+            MoveWindow(sessionsWnd_, paneX, contentY, paneW, contentH, TRUE);
+            ShowWindow(sessionsWnd_, SW_SHOW);
+        } else {
+            ShowWindow(sessionsWnd_, SW_HIDE);
+        }
+    }
     if (sftpPanel_ && sftpPanel_->hwnd()) {
-        if (showPanel) {
-            sftpPanel_->resizeTo(0, contentY, panelW, contentH);
+        if (showSidebar && sidebarTab_ == 1) {
+            sftpPanel_->resizeTo(paneX, contentY, paneW, contentH);
             ShowWindow(sftpPanel_->hwnd(), SW_SHOW);
         } else {
             ShowWindow(sftpPanel_->hwnd(), SW_HIDE);
         }
     }
-    int gap = showPanel ? 4 : 0;
-    int termX = panelW + gap;
-    int termW = std::max(1, W - termX);
+
+    int rightX = sideW + gap;
+    int rightW = std::max(1, W - rightX);
+    if (tabBar_) MoveWindow(tabBar_, rightX, 0, rightW, tabH, TRUE);
+
     for (int i = 0; i < (int)sessions_.size(); ++i) {
         Session* s = sessions_[(size_t)i].get();
         if (!s->term || !s->term->hwnd()) continue;
-        MoveWindow(s->term->hwnd(), termX, contentY, termW, std::max(1, contentH), FALSE);
+        MoveWindow(s->term->hwnd(), rightX, contentY, rightW, std::max(1, contentH), FALSE);
         ShowWindow(s->term->hwnd(), (i == activeIdx_) ? SW_SHOW : SW_HIDE);
     }
-    if (showPanel) UpdateSftpPanelForActive();
+    if (showSidebar && sidebarTab_ == 1) UpdateSftpPanelForActive();
+    UpdateWindowTitle();
     UpdateStatusBar();
     UpdateTabBar();
+    RefreshSidebar();
 }
 
 void App::Impl::UpdateStatusBar() {
@@ -338,29 +429,36 @@ void App::Impl::UpdateTabBar() {
 void App::Impl::ComputeTabRects(HDC dc, std::vector<RECT>& tabs, std::vector<RECT>& closes, RECT& plus) {
     tabs.clear();
     closes.clear();
-    int x = 6;
+    int x = 4;
     HGDIOBJ old = SelectObject(dc, tabFont_ ? tabFont_ : uiFont_);
-    for (auto& sp : sessions_) {
-        Session* s = sp.get();
-        std::wstring title = s->title;
-        if (title.size() > 34) title = title.substr(0, 33) + L"...";
+    for (int i = 0; i < (int)sessions_.size(); ++i) {
+        Session* s = sessions_[(size_t)i].get();
+        std::wstring title = std::to_wstring(i + 1) + L". " + s->title;
+        if (title.size() > 36) title = title.substr(0, 35) + L"...";
         SIZE sz{};
         GetTextExtentPoint32W(dc, title.c_str(), (int)title.size(), &sz);
-        int w = std::min(220, std::max(120, (int)sz.cx + 56));
-        RECT r{x, 4, x + w, 32};
-        RECT cr{r.right - 22, r.top + 7, r.right - 6, r.bottom - 5};
+        int w = std::min(230, std::max(120, (int)sz.cx + 48));
+        RECT r{x, 3, x + w, kTopBarHeight};
+        RECT cr{r.right - 20, r.top + 6, r.right - 5, r.bottom - 5};
         tabs.push_back(r);
         closes.push_back(cr);
         x += w + 2;
     }
     SelectObject(dc, old);
-    plus = {x + 4, 6, x + 32, 28};
+    plus = {x + 4, 5, x + 30, kTopBarHeight - 3};
 }
 
 void App::Impl::PaintTabs(HDC dc, const RECT& rc) {
-    HBRUSH bg = CreateSolidBrush(RGB(28, 32, 39));
+    HBRUSH bg = CreateSolidBrush(RGB(242, 242, 242));
     FillRect(dc, &rc, bg);
     DeleteObject(bg);
+
+    // Bottom separator line
+    RECT bot{rc.left, rc.bottom - 1, rc.right, rc.bottom};
+    HBRUSH sep = CreateSolidBrush(RGB(190, 190, 190));
+    FillRect(dc, &bot, sep);
+    DeleteObject(sep);
+
     if (!tabFont_) return;
     std::vector<RECT> tabs, closes;
     RECT plus;
@@ -372,42 +470,55 @@ void App::Impl::PaintTabs(HDC dc, const RECT& rc) {
         Session* s = sessions_[(size_t)i].get();
         bool active = (i == activeIdx_);
         const RECT& r = tabs[(size_t)i];
-        HBRUSH tb = CreateSolidBrush(active ? RGB(56, 66, 80) : RGB(40, 46, 56));
-        FillRect(dc, &r, tb);
-        DeleteObject(tb);
-        if (active) {
-            RECT accent{r.left, r.bottom - 2, r.right, r.bottom};
-            HBRUSH ab = CreateSolidBrush(RGB(77, 163, 255));
-            FillRect(dc, &accent, ab);
-            DeleteObject(ab);
-        }
-        // connection status dot
-        COLORREF dot = RGB(128, 136, 148);
-        if (s->connected) dot = RGB(76, 217, 100);
-        else if (s->connecting) dot = RGB(255, 176, 32);
-        else if (!s->connected && s->term) dot = RGB(220, 100, 100);
-        HBRUSH db = CreateSolidBrush(dot);
-        RECT dr{r.left + 10, r.top + 9, r.left + 17, r.top + 16};
-        FillRect(dc, &dr, db);
-        DeleteObject(db);
 
-        std::wstring title = s->title;
-        RECT tr{r.left + 22, r.top, closes[(size_t)i].left - 2, r.bottom - (active ? 2 : 0)};
-        SetTextColor(dc, active ? RGB(255, 255, 255) : RGB(182, 192, 206));
+        HPEN pen = CreatePen(PS_SOLID, 1, active ? RGB(32, 32, 32) : RGB(196, 196, 196));
+        HBRUSH tb = CreateSolidBrush(active ? RGB(43, 43, 43) : RGB(228, 228, 228));
+        HGDIOBJ oldPen = SelectObject(dc, pen);
+        HGDIOBJ oldBr = SelectObject(dc, tb);
+        RoundRect(dc, r.left, r.top, r.right, r.bottom + 3, 6, 6);
+        SelectObject(dc, oldBr);
+        SelectObject(dc, oldPen);
+        DeleteObject(tb);
+        DeleteObject(pen);
+
+        // Connection status dot
+        COLORREF dot = RGB(140, 148, 158);
+        if (s->connected) dot = RGB(46, 204, 113);
+        else if (s->connecting) dot = RGB(245, 166, 35);
+        else if (!s->connected && s->term) dot = RGB(220, 82, 82);
+        HBRUSH db = CreateSolidBrush(dot);
+        HPEN dp = CreatePen(PS_SOLID, 1, dot);
+        oldPen = SelectObject(dc, dp);
+        oldBr = SelectObject(dc, db);
+        Ellipse(dc, r.left + 9, r.top + 9, r.left + 16, r.top + 16);
+        SelectObject(dc, oldBr);
+        SelectObject(dc, oldPen);
+        DeleteObject(db);
+        DeleteObject(dp);
+
+        std::wstring title = std::to_wstring(i + 1) + L". " + s->title;
+        RECT tr{r.left + 21, r.top, closes[(size_t)i].left - 2, r.bottom};
+        SetTextColor(dc, active ? RGB(245, 245, 245) : RGB(45, 45, 45));
         DrawTextW(dc, title.c_str(), (int)title.size(), &tr,
                   DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
 
         const RECT& cr = closes[(size_t)i];
-        SetTextColor(dc, RGB(160, 170, 184));
+        SetTextColor(dc, active ? RGB(190, 190, 190) : RGB(110, 110, 110));
         RECT crCopy = cr;
-        DrawTextW(dc, L"x", 1, &crCopy, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+        DrawTextW(dc, L"\u00D7", 1, &crCopy, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
     }
 
-    // plus button
-    HBRUSH pb = CreateSolidBrush(RGB(40, 46, 56));
-    FillRect(dc, &plus, pb);
+    // Plus button (MobaXterm-style light rounded box)
+    HPEN pp = CreatePen(PS_SOLID, 1, RGB(185, 185, 185));
+    HBRUSH pb = CreateSolidBrush(RGB(235, 235, 235));
+    HGDIOBJ oldPen = SelectObject(dc, pp);
+    HGDIOBJ oldBr = SelectObject(dc, pb);
+    RoundRect(dc, plus.left, plus.top, plus.right, plus.bottom, 4, 4);
+    SelectObject(dc, oldBr);
+    SelectObject(dc, oldPen);
     DeleteObject(pb);
-    SetTextColor(dc, RGB(204, 214, 228));
+    DeleteObject(pp);
+    SetTextColor(dc, RGB(60, 60, 60));
     DrawTextW(dc, L"+", 1, &plus, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
     SelectObject(dc, oldFont);
 }
@@ -515,10 +626,10 @@ void App::Impl::OpenSession(const SessionConfig& cfg) {
 
     sessions_.push_back(std::move(sp));
     activeIdx_ = (int)sessions_.size() - 1;
-    showSftp_ = sc.showSftp;
     Layout();
     UpdateTabBar();
     UpdateStatusBar();
+    RefreshSidebar();
 
     SshParams params = BuildSshParams(sc, s->term->cols(), s->term->rows(), config);
     s->shell = std::make_unique<ShellConnection>(hwnd_, s->id, params);
@@ -564,7 +675,7 @@ void App::Impl::CloseSession(int idx) {
     Session* s = sessions_[(size_t)idx].get();
     if (s->connected && config.confirmClose) {
         std::wstring msg = L"Close session \"" + s->title + L"\"?";
-        if (MessageBoxW(hwnd_, msg.c_str(), L"GobaXterm", MB_YESNO | MB_ICONQUESTION) != IDYES)
+        if (MessageBoxW(hwnd_, msg.c_str(), L"KubaTerm", MB_YESNO | MB_ICONQUESTION) != IDYES)
             return;
     }
     if (s->shell) { s->shell->stop(); s->shell.reset(); }
@@ -620,7 +731,10 @@ void App::Impl::ActivateSession(int idx) {
 void App::Impl::MenuNewSession() {
     SessionConfig out;
     if (ShowSessionsDialog(hwnd_, config, out, nullptr)) {
+        RefreshSidebar();
         OpenSession(out);
+    } else {
+        RefreshSidebar();
     }
 }
 

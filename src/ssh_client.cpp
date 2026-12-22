@@ -213,7 +213,7 @@ static bool ConvertOpenSshKeyToPem(const std::string& keyfile, const std::string
     DWORD n = GetTempPathW(MAX_PATH, tmpDir);
     if (n == 0 || n >= MAX_PATH) { err = "GetTempPath failed"; return false; }
     wchar_t tmpFile[MAX_PATH];
-    swprintf(tmpFile, MAX_PATH, L"%lsGobaXterm_key_%lu_%llu.pem", tmpDir,
+    swprintf(tmpFile, MAX_PATH, L"%lsKubaTerm_key_%lu_%llu.pem", tmpDir,
              (unsigned long)GetCurrentProcessId(), (unsigned long long)GetTickCount64());
     std::wstring wkey = Utf8ToWide(keyfile);
     if (!CopyFileW(wkey.c_str(), tmpFile, FALSE)) {
@@ -458,9 +458,17 @@ bool SshTransport::connect(const SshParams& p, HWND notify, std::string& err) {
 // ShellConnection
 // ---------------------------------------------------------------------------
 ShellConnection::ShellConnection(HWND notify, int sessionId, const SshParams& params)
-    : hwnd_(notify), sid_(sessionId), params_(params) {}
+    : hwnd_(notify), sid_(sessionId), params_(params) {
+    wakeEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+}
 
-ShellConnection::~ShellConnection() { stop(); }
+ShellConnection::~ShellConnection() {
+    stop();
+    if (wakeEvent_) {
+        CloseHandle(wakeEvent_);
+        wakeEvent_ = nullptr;
+    }
+}
 
 void ShellConnection::start() {
     if (running_.exchange(true)) return;
@@ -469,13 +477,17 @@ void ShellConnection::start() {
 
 void ShellConnection::stop() {
     running_.store(false);
+    if (wakeEvent_) SetEvent(wakeEvent_);
     if (thread_.joinable()) thread_.join();
 }
 
 void ShellConnection::send(const std::string& data) {
     if (data.empty()) return;
-    std::lock_guard<std::mutex> lock(inputMutex_);
-    if (inputBuf_.size() < 1024 * 1024) inputBuf_ += data;
+    {
+        std::lock_guard<std::mutex> lock(inputMutex_);
+        if (inputBuf_.size() < 1024 * 1024) inputBuf_ += data;
+    }
+    if (wakeEvent_) SetEvent(wakeEvent_);
 }
 
 void ShellConnection::resize(int cols, int rows) {
@@ -483,6 +495,7 @@ void ShellConnection::resize(int cols, int rows) {
     if (rows < 1) rows = 1;
     pendingCols_.store(cols);
     pendingRows_.store(rows);
+    if (wakeEvent_) SetEvent(wakeEvent_);
 }
 
 void ShellConnection::run() {
@@ -504,9 +517,16 @@ void ShellConnection::run() {
 
     int startCols = params_.cols > 0 ? params_.cols : 80;
     int startRows = params_.rows > 0 ? params_.rows : 24;
+    // RFC 4254 terminal modes: VERASE (3) = 0x7F, IUTF8 (42) = 1, TTY_OP_END (0)
+    static const unsigned char kPtyModes[] = {
+        3,  0x00, 0x00, 0x00, 0x7F,
+        42, 0x00, 0x00, 0x00, 0x01,
+        0
+    };
     int rc = libssh2_channel_request_pty_ex(channel,
                                             params_.term.c_str(), (unsigned int)params_.term.size(),
-                                            nullptr, 0, startCols, startRows, 0, 0);
+                                            reinterpret_cast<const char*>(kPtyModes), (unsigned int)sizeof(kPtyModes),
+                                            startCols, startRows, 0, 0);
     if (rc != 0) {
         PostShellState(hwnd_, sid_, 3, "PTY request failed: " + tr.errorMessage());
         libssh2_channel_free(channel);
@@ -515,6 +535,7 @@ void ShellConnection::run() {
         return;
     }
     libssh2_channel_setenv_ex(channel, "TERM", 4, params_.term.c_str(), (unsigned int)params_.term.size());
+    libssh2_channel_setenv_ex(channel, "LANG", 4, "en_US.UTF-8", 11);
     libssh2_channel_handle_extended_data2(channel, LIBSSH2_CHANNEL_EXTENDED_DATA_MERGE);
 
     rc = libssh2_channel_process_startup(channel, "shell", 5, nullptr, 0);
@@ -539,6 +560,7 @@ void ShellConnection::run() {
     bool eofSeen = false;
     std::string fatal;
 
+    WSAEVENT sockEvent = WSACreateEvent();
     while (running_.load()) {
         // 1) Gather new input
         {
@@ -611,29 +633,42 @@ void ShellConnection::run() {
             lastKeepalive = now;
         }
 
-        // 7) Wait for socket activity / next poll (5 ms max for input latency)
-        int dirs = libssh2_session_block_directions(tr.sess);
-        fd_set rfds, wfds;
-        FD_ZERO(&rfds);
-        FD_ZERO(&wfds);
-        if (dirs & LIBSSH2_SESSION_BLOCK_INBOUND) FD_SET(tr.sock, &rfds);
-        if (dirs & LIBSSH2_SESSION_BLOCK_OUTBOUND) FD_SET(tr.sock, &wfds);
-        if (!(dirs & (LIBSSH2_SESSION_BLOCK_INBOUND | LIBSSH2_SESSION_BLOCK_OUTBOUND))) {
-            FD_SET(tr.sock, &rfds);
+        // 7) Event-driven wait on socket + wakeEvent_ (0ms input latency, 0% idle CPU)
+        if (gotData) continue;
+        ULONGLONG elapsed = GetTickCount64() - lastKeepalive;
+        DWORD waitMs = (elapsed >= 15000) ? 100 : (DWORD)(15000 - elapsed);
+        if (sockEvent != WSA_INVALID_EVENT && wakeEvent_) {
+            int dirs = libssh2_session_block_directions(tr.sess);
+            long netEvents = FD_READ | FD_CLOSE;
+            if ((dirs & LIBSSH2_SESSION_BLOCK_OUTBOUND) || !writeBuf.empty()) {
+                netEvents |= FD_WRITE;
+            }
+            WSAResetEvent(sockEvent);
+            WSAEventSelect(tr.sock, sockEvent, netEvents);
+            HANDLE handles[2] = {sockEvent, wakeEvent_};
+            WSAWaitForMultipleEvents(2, handles, FALSE, waitMs, FALSE);
+        } else {
+            Sleep(5);
         }
-        timeval tv{0, 5000};
-        select(0, &rfds, &wfds, nullptr, &tv);
+    }
+    if (sockEvent != WSA_INVALID_EVENT) {
+        WSAEventSelect(tr.sock, nullptr, 0);
+        WSACloseEvent(sockEvent);
     }
 
     connected_.store(false);
 
-    // Cleanup
-    libssh2_session_set_blocking(tr.sess, 1);
-    libssh2_channel_send_eof(channel);
-    libssh2_channel_close(channel);
-    libssh2_channel_wait_closed(channel);
-    libssh2_channel_free(channel);
-    libssh2_session_disconnect_ex(tr.sess, SSH_DISCONNECT_BY_APPLICATION, "bye", "en");
+    // Cleanup: skip blocking graceful close if connection already died or user closed tab.
+    if (fatal.empty() && running_.load()) {
+        libssh2_session_set_blocking(tr.sess, 1);
+        libssh2_channel_send_eof(channel);
+        libssh2_channel_close(channel);
+        libssh2_channel_wait_closed(channel);
+        libssh2_channel_free(channel);
+        libssh2_session_disconnect_ex(tr.sess, SSH_DISCONNECT_BY_APPLICATION, "bye", "en");
+    } else {
+        libssh2_channel_free(channel);
+    }
     tr.disconnect();
 
     if (!fatal.empty()) {

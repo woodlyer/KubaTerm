@@ -1,69 +1,176 @@
-// Fonts, colors and GDI rendering (included by terminal_vt.inc)
+// Direct2D + DirectWrite GPU-accelerated terminal renderer (included by terminal.cpp)
 
-void Terminal::Impl::deleteFonts() {
-    for (int f = 0; f < 3; ++f) {
-        for (int b = 0; b < 2; ++b) {
-            if (fonts_[f][b]) {
-                DeleteObject(fonts_[f][b]);
-                fonts_[f][b] = nullptr;
+namespace {
+
+ID2D1Factory* GetD2DFactory() {
+    static ID2D1Factory* factory = []() -> ID2D1Factory* {
+        ID2D1Factory* f = nullptr;
+        D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &f);
+        return f;
+    }();
+    return factory;
+}
+
+IDWriteFactory* GetDWriteFactory() {
+    static IDWriteFactory* factory = []() -> IDWriteFactory* {
+        IDWriteFactory* f = nullptr;
+        DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                            reinterpret_cast<IUnknown**>(&f));
+        return f;
+    }();
+    return factory;
+}
+
+template <typename T>
+void SafeRelease(T*& p) {
+    if (p) {
+        p->Release();
+        p = nullptr;
+    }
+}
+
+inline D2D1_COLOR_F ColorFromU32(uint32_t rgb, float a = 1.0f) {
+    return D2D1::ColorF(((rgb >> 16) & 0xFF) / 255.0f,
+                        ((rgb >> 8) & 0xFF) / 255.0f,
+                        (rgb & 0xFF) / 255.0f,
+                        a);
+}
+
+inline bool IsCjkCodepoint(uint32_t cp) {
+    return (cp >= 0x2E80 && cp <= 0x9FFF) ||
+           (cp >= 0xAC00 && cp <= 0xD7AF) ||
+           (cp >= 0xF900 && cp <= 0xFAFF) ||
+           (cp >= 0xFE10 && cp <= 0xFE6F) ||
+           (cp >= 0xFF00 && cp <= 0xFFEF) ||
+           (cp >= 0x20000 && cp <= 0x2FA1F);
+}
+
+uint32_t ResolveStyleColor(const gvt::StyleColor& sc, const gvt::RenderColors& colors, uint32_t fallback) {
+    if (sc.tag == gvt::StyleColorRgb) {
+        return ((uint32_t)sc.v0 << 16) | ((uint32_t)sc.v1 << 8) | (uint32_t)sc.v2;
+    }
+    if (sc.tag == gvt::StyleColorPalette) {
+        return colors.paletteColor(sc.v0);
+    }
+    return fallback;
+}
+
+} // namespace
+
+void Terminal::Impl::discardRenderTarget() {
+    SafeRelease(brush_);
+    SafeRelease(rt_);
+}
+
+bool Terminal::Impl::ensureRenderTarget() {
+    if (rt_) return true;
+    if (!hwnd_) return false;
+    ID2D1Factory* factory = GetD2DFactory();
+    if (!factory) return false;
+    RECT rc{};
+    GetClientRect(hwnd_, &rc);
+    UINT w = (UINT)std::max(1L, rc.right - rc.left);
+    UINT h = (UINT)std::max(1L, rc.bottom - rc.top);
+
+    D2D1_RENDER_TARGET_PROPERTIES rtProps = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE),
+        96.0f, 96.0f);
+    D2D1_HWND_RENDER_TARGET_PROPERTIES hwndProps = D2D1::HwndRenderTargetProperties(
+        hwnd_, D2D1::SizeU(w, h), D2D1_PRESENT_OPTIONS_NONE);
+
+    HRESULT hr = factory->CreateHwndRenderTarget(rtProps, hwndProps, &rt_);
+    if (FAILED(hr) || !rt_) return false;
+    rt_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
+    rt_->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+
+    // Match Windows Terminal's crisp light-on-dark DirectWrite rendering parameters:
+    // enhancedContrast + symmetric ClearType prevents thin/washed-out CJK horizontal strokes.
+    if (IDWriteFactory* dw = GetDWriteFactory()) {
+        IDWriteRenderingParams* defParams = nullptr;
+        IDWriteRenderingParams* customParams = nullptr;
+        if (SUCCEEDED(dw->CreateRenderingParams(&defParams)) && defParams) {
+            DWRITE_PIXEL_GEOMETRY geom = defParams->GetPixelGeometry();
+            if (geom == DWRITE_PIXEL_GEOMETRY_FLAT) geom = DWRITE_PIXEL_GEOMETRY_RGB;
+            if (SUCCEEDED(dw->CreateCustomRenderingParams(
+                    1.8f,                                           // gamma (brighter light-on-dark strokes)
+                    0.85f,                                          // enhancedContrast (solid CJK strokes)
+                    1.0f,                                           // clearTypeLevel
+                    geom,
+                    DWRITE_RENDERING_MODE_CLEARTYPE_NATURAL_SYMMETRIC,
+                    &customParams)) && customParams) {
+                rt_->SetTextRenderingParams(customParams);
+                customParams->Release();
             }
+            defParams->Release();
         }
     }
-    if (measureDc_) {
-        DeleteDC(measureDc_);
-        measureDc_ = nullptr;
+
+    hr = rt_->CreateSolidColorBrush(ColorFromU32(kDefFg), &brush_);
+    if (FAILED(hr) || !brush_) {
+        discardRenderTarget();
+        return false;
     }
-    glyphCache_.clear();
+    return true;
+}
+
+void Terminal::Impl::deleteFonts() {
+    SafeRelease(fmtNormal_);
+    SafeRelease(fmtBold_);
+    SafeRelease(fmtItalic_);
+    SafeRelease(fmtCjkNormal_);
+    SafeRelease(fmtCjkBold_);
 }
 
 void Terminal::Impl::loadFonts() {
     deleteFonts();
-    measureDc_ = CreateCompatibleDC(nullptr);
-    int height = -std::max(8, fontHeight_);
-    const wchar_t* faces[3] = {fontName_.c_str(), L"Microsoft YaHei", L"Segoe UI Symbol"};
-    for (int f = 0; f < 3; ++f) {
-        for (int b = 0; b < 2; ++b) {
-            LOGFONTW lf{};
-            lf.lfHeight = height;
-            lf.lfWeight = b ? FW_BOLD : FW_NORMAL;
-            lf.lfCharSet = DEFAULT_CHARSET;
-            lf.lfQuality = CLEARTYPE_QUALITY;
-            lf.lfOutPrecision = OUT_TT_PRECIS;
-            lf.lfClipPrecision = CLIP_DEFAULT_PRECIS;
-            lf.lfPitchAndFamily = (f == 0) ? (FIXED_PITCH | FF_MODERN) : (DEFAULT_PITCH | FF_DONTCARE);
-            wcsncpy(lf.lfFaceName, faces[f], LF_FACESIZE - 1);
-            lf.lfFaceName[LF_FACESIZE - 1] = 0;
-            fonts_[f][b] = CreateFontIndirectW(&lf);
-            if (f == 0 && b == 0) primaryLf_ = lf;
+    IDWriteFactory* dw = GetDWriteFactory();
+    if (!dw) return;
+
+    float pxSize = (float)std::max(8, MulDiv(std::max(8, fontHeight_), (int)dpi_, 96));
+    // Keep primaryLf_ populated for IME candidate font hint
+    memset(&primaryLf_, 0, sizeof(primaryLf_));
+    primaryLf_.lfHeight = -(LONG)pxSize;
+    primaryLf_.lfWeight = FW_NORMAL;
+    primaryLf_.lfCharSet = DEFAULT_CHARSET;
+    primaryLf_.lfQuality = CLEARTYPE_QUALITY;
+    wcsncpy(primaryLf_.lfFaceName, fontName_.c_str(), LF_FACESIZE - 1);
+
+    auto makeFmt = [&](const wchar_t* face, DWRITE_FONT_WEIGHT weight, DWRITE_FONT_STYLE style, float size) -> IDWriteTextFormat* {
+        IDWriteTextFormat* fmt = nullptr;
+        dw->CreateTextFormat(face, nullptr, weight, style, DWRITE_FONT_STRETCH_NORMAL, size, L"zh-CN", &fmt);
+        if (fmt) {
+            fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        }
+        return fmt;
+    };
+
+    fmtNormal_ = makeFmt(fontName_.c_str(), DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, pxSize);
+    fmtBold_ = makeFmt(fontName_.c_str(), DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, pxSize);
+    fmtItalic_ = makeFmt(fontName_.c_str(), DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_ITALIC, pxSize);
+    // Full integer em size for Microsoft YaHei so horizontal strokes snap crisply to pixels
+    float cjkSize = pxSize;
+    fmtCjkNormal_ = makeFmt(L"Microsoft YaHei", DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, cjkSize);
+    fmtCjkBold_ = makeFmt(L"Microsoft YaHei", DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL, cjkSize);
+
+    // Measure monospace cell dimensions cleanly
+    cellW_ = std::max(4, (int)(pxSize * 0.55f + 0.5f));
+    cellH_ = std::max(8, (int)(pxSize * 1.32f + 0.5f));
+    if (fmtNormal_) {
+        IDWriteTextLayout* layout = nullptr;
+        if (SUCCEEDED(dw->CreateTextLayout(L"MMMMMMMMMM", 10, fmtNormal_, 1000.0f, 1000.0f, &layout)) && layout) {
+            DWRITE_TEXT_METRICS tm{};
+            if (SUCCEEDED(layout->GetMetrics(&tm))) {
+                int w = (int)(tm.width / 10.0f + 0.5f);
+                int h = (int)(tm.height + 3.0f);
+                if (w >= 4) cellW_ = w;
+                if (h >= 8) cellH_ = h;
+            }
+            layout->Release();
         }
     }
-    HDC dc = measureDc_;
-    HGDIOBJ old = SelectObject(dc, fonts_[0][0]);
-    TEXTMETRICW tm{};
-    GetTextMetricsW(dc, &tm);
-    SIZE sz{};
-    GetTextExtentPoint32W(dc, L"M", 1, &sz);
-    SelectObject(dc, old);
-    cellH_ = std::max(8, (int)tm.tmHeight + 2);
-    cellW_ = (int)sz.cx;
-    if (cellW_ < 4) cellW_ = std::max(4, (int)tm.tmAveCharWidth);
-    if (cellW_ < 4) cellW_ = 8;
-    glyphCache_.clear();
-}
-
-HBRUSH Terminal::Impl::getBrush(uint32_t rgb) {
-    auto it = brushes_.find(rgb);
-    if (it != brushes_.end()) return it->second;
-    HBRUSH br = CreateSolidBrush(RGB((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF));
-    brushes_[rgb] = br;
-    return br;
-}
-
-void Terminal::Impl::clearBrushes() {
-    for (auto& kv : brushes_) {
-        if (kv.second) DeleteObject(kv.second);
-    }
-    brushes_.clear();
 }
 
 int Terminal::Impl::cpToWide(uint32_t cp, wchar_t* out) {
@@ -77,83 +184,13 @@ int Terminal::Impl::cpToWide(uint32_t cp, wchar_t* out) {
     return 2;
 }
 
-int Terminal::Impl::familyFor(uint32_t cp) {
-    if (cp < 0x80) return 0;
-    auto it = glyphCache_.find(cp);
-    if (it != glyphCache_.end()) return it->second;
-    int res = 0;
-    if (measureDc_ && fonts_[0][0]) {
-        wchar_t wb[3];
-        int n = cpToWide(cp, wb);
-        WORD idx[3] = {0};
-        auto hasGlyph = [&](HFONT font) -> bool {
-            if (!font) return false;
-            HGDIOBJ old = SelectObject(measureDc_, font);
-            memset(idx, 0, sizeof(idx));
-            GetGlyphIndicesW(measureDc_, wb, n, idx, GGI_MARK_NONEXISTING_GLYPHS);
-            SelectObject(measureDc_, old);
-            return idx[0] != 0xFFFF;
-        };
-        if (!hasGlyph(fonts_[0][0])) {
-            if (hasGlyph(fonts_[1][0])) res = 1;
-            else res = 2;
-        }
-    }
-    glyphCache_[cp] = res;
-    return res;
-}
-
-void Terminal::Impl::normalizeSelection(int& l1, int& c1, int& l2, int& c2) const {
-    l1 = selAnchorLine_;
-    c1 = selAnchorCol_;
-    l2 = selEndLine_;
-    c2 = selEndCol_;
-    if (l1 > l2 || (l1 == l2 && c1 > c2)) {
-        std::swap(l1, l2);
-        std::swap(c1, c2);
-    }
-}
-
-bool Terminal::Impl::cellSelected(int lineIdx, int col) const {
-    if (!hasSelection_) return false;
-    int l1, c1, l2, c2;
-    normalizeSelection(l1, c1, l2, c2);
-    if (lineIdx < l1 || lineIdx > l2) return false;
-    if (lineIdx == l1 && col < c1) return false;
-    if (lineIdx == l2 && col > c2) return false;
-    return true;
-}
-
-bool Terminal::Impl::cursorHereAt(int lineIdx, int col) const {
-    if (!cursorVisible_ || !focused_ || !cursorOn_ || imeComposing_) return false;
-    if (scrollOffset_ != 0) return false;
-    if (cy_ < 0 || cy_ >= rows_) return false;
-    int curLine = (int)scrollback_.size() + cy_;
-    int curCol = std::min(cx_, cols_ - 1);
-    return lineIdx == curLine && col == curCol;
-}
-
-void Terminal::Impl::computeCellColors(int lineIdx, int col, const Cell& cell,
-                                       uint32_t& fg, uint32_t& bg, bool& cursorHere) const {
-    fg = cell.fg;
-    bg = cell.bg;
-    cursorHere = false;
-    if (cell.flags & CF_INVERSE) std::swap(fg, bg);
-    if (cellSelected(lineIdx, col)) bg = kSelBg;
-    if (cursorHereAt(lineIdx, col)) {
-        cursorHere = true;
-        std::swap(fg, bg);
-    }
-    if (cell.flags & CF_DIM) fg = ((fg >> 1) & 0x7F7F7F);
-}
-
-void Terminal::Impl::drawComposition(HDC dc, const RECT& rc) {
-    if (imeComp_.empty()) return;
-    int x = padX_ + std::min(cx_, cols_ - 1) * cellW_;
-    int y = padY_ + std::min(cy_, rows_ - 1) * cellH_;
+void Terminal::Impl::drawComposition(const RECT& rc) {
+    if (imeComp_.empty() || !rt_ || !brush_) return;
+    float x = (float)(padX_ + std::min(curX_, std::max(0, cols_ - 1)) * cellW_);
+    float y = (float)(padY_ + std::min(curY_, std::max(0, rows_ - 1)) * cellH_);
     if (x < 0) x = 0;
     if (y < 0) y = 0;
-    SetBkMode(dc, TRANSPARENT);
+
     for (size_t i = 0; i < imeComp_.size();) {
         uint32_t cp = (uint32_t)imeComp_[i];
         size_t adv = 1;
@@ -164,126 +201,267 @@ void Terminal::Impl::drawComposition(HDC dc, const RECT& rc) {
                 adv = 2;
             }
         }
+        wchar_t wb[3];
+        int n = cpToWide(cp, wb);
         i += adv;
         int w = CodepointWidth(cp);
         if (w <= 0) w = 1;
-        if (x + w * cellW_ > rc.right - padX_) break;
-        if (y + cellH_ > rc.bottom) break;
-        RECT r{x, y, x + w * cellW_, y + cellH_};
-        FillRect(dc, &r, getBrush(0x1F4E79));
-        int fam = familyFor(cp);
-        SelectObject(dc, fonts_[fam][0]);
-        SetTextColor(dc, RGB(255, 255, 255));
-        wchar_t wb[3];
-        int n = cpToWide(cp, wb);
-        SetTextAlign(dc, TA_LEFT | TA_TOP | TA_NOUPDATECP);
-        int tx = x;
-        if (w == 2 && fam != 0) {
-            SIZE sz{};
-            GetTextExtentPoint32W(dc, wb, n, &sz);
-            tx = x + (2 * cellW_ - (int)sz.cx) / 2;
-            if (tx < x) tx = x;
+        float cw = (float)(w * cellW_);
+        if (x + cw > (float)(rc.right - padX_)) break;
+        if (y + cellH_ > (float)rc.bottom) break;
+
+        brush_->SetColor(ColorFromU32(0x1F4E79));
+        rt_->FillRectangle(D2D1::RectF(x, y, x + cw, y + (float)cellH_), brush_);
+
+        IDWriteTextFormat* fmt = (w == 2 || IsCjkCodepoint(cp))
+                                     ? (fmtCjkNormal_ ? fmtCjkNormal_ : fmtNormal_)
+                                     : fmtNormal_;
+        if (fmt) {
+            brush_->SetColor(ColorFromU32(0xFFFFFF));
+            D2D1_RECT_F tr = D2D1::RectF(x, y, x + cw, y + (float)cellH_);
+            rt_->DrawText(wb, (UINT32)n, fmt, tr, brush_, D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
-        ExtTextOutW(dc, tx, y + 1, 0, nullptr, wb, n, nullptr);
-        RECT ur{x, y + cellH_ - 2, x + w * cellW_, y + cellH_ - 1};
-        FillRect(dc, &ur, getBrush(0xFFFFFF));
-        x += w * cellW_;
+        brush_->SetColor(ColorFromU32(0xFFFFFF));
+        rt_->FillRectangle(D2D1::RectF(x, y + (float)cellH_ - 2.0f, x + cw, y + (float)cellH_ - 1.0f), brush_);
+        x += cw;
     }
 }
 
-void Terminal::Impl::paint(HDC target, const RECT& rc) {
+void Terminal::Impl::paint(const RECT& rc) {
     int W = rc.right - rc.left;
     int H = rc.bottom - rc.top;
     if (W <= 0 || H <= 0) return;
+    if (!ensureRenderTarget()) return;
 
-    HDC mem = CreateCompatibleDC(target);
-    HBITMAP bmp = CreateCompatibleBitmap(target, W, H);
-    HGDIOBJ oldBmp = SelectObject(mem, bmp);
-    SetBkMode(mem, TRANSPARENT);
+    uint32_t defBg = kDefBg;
+    uint32_t defFg = kDefFg;
 
-    RECT full{0, 0, W, H};
-    FillRect(mem, &full, getBrush(kDefBg));
+    rt_->BeginDraw();
 
-    int sb = (int)scrollback_.size();
-    int visibleTop = sb - scrollOffset_;
-    if (visibleTop < 0) visibleTop = 0;
-    if (visibleTop > sb) visibleTop = sb;
+    if (!term_ || !vt_ || !renderState_) {
+        rt_->Clear(ColorFromU32(defBg));
+        HRESULT hr = rt_->EndDraw();
+        if (hr == D2DERR_RECREATE_TARGET) discardRenderTarget();
+        return;
+    }
 
-    Cell blank = blankCell(kDefBg);
+    vt_->render_state_update(renderState_, term_);
 
-    for (int r = 0; r < rows_; ++r) {
-        int lineIdx = visibleTop + r;
-        Row* row = combinedRow(lineIdx);
-        int y = padY_ + r * cellH_;
-        if (y >= H) break;
-        if (!row) continue;
+    uint16_t rCols = 0, rRows = 0;
+    gvt::RenderColors colors{};
+    colors.size = sizeof(colors);
+    gvt::RenderCursor cursor{};
+    cursor.size = sizeof(cursor);
+    vt_->render_state_get(renderState_, gvt::RenderDataCols, &rCols);
+    vt_->render_state_get(renderState_, gvt::RenderDataRows, &rRows);
+    vt_->render_state_get(renderState_, gvt::RenderDataColors, &colors);
+    vt_->render_state_get(renderState_, gvt::RenderDataCursor, &cursor);
 
-        // Background runs
+    defBg = colors.background.toU32();
+    defFg = colors.foreground.toU32();
+    if (cursor.viewport_has_value) {
+        curX_ = cursor.viewport_x;
+        curY_ = cursor.viewport_y;
+    }
+    curBlink_ = (cursor.blinking != 0);
+
+    rt_->Clear(ColorFromU32(defBg));
+
+    bool showCursor = (cursor.visible != 0 && cursor.viewport_has_value != 0 &&
+                       focused_ && cursorOn_ && !imeComposing_);
+    uint32_t cursorColor = colors.cursor_has_value ? colors.cursor.toU32() : defFg;
+
+    intptr_t it = rowIter_;
+    vt_->render_state_get(renderState_, gvt::RenderDataRowIterator, &it);
+
+    if (lineBuf_.size() < (size_t)std::max<uint16_t>(1, rCols)) {
+        lineBuf_.resize((size_t)std::max<uint16_t>(1, rCols));
+    }
+
+    const int keys[3] = {gvt::CellDataGraphemesBuf, gvt::CellDataStyle, gvt::CellDataSelected};
+    uint32_t cpBuf[16];
+    std::wstring runText;
+    runText.reserve((size_t)rCols + 8);
+
+    int r = 0;
+    while (vt_->row_iterator_next(it)) {
+        float y = (float)(padY_ + r * cellH_);
+        if (y >= (float)H) break;
+        float yBot = y + (float)cellH_;
+
+        intptr_t cells = rowCells_;
+        vt_->row_get(it, gvt::RowDataCells, &cells);
+
         int c = 0;
-        while (c < cols_) {
-            const Cell& cell = (c < (int)row->cells.size()) ? row->cells[(size_t)c] : blank;
-            uint32_t fg, bg;
-            bool cur;
-            computeCellColors(lineIdx, c, cell, fg, bg, cur);
-            uint32_t runBg = bg;
-            int c2 = c + 1;
-            while (c2 < cols_) {
-                const Cell& cell2 = (c2 < (int)row->cells.size()) ? row->cells[(size_t)c2] : blank;
-                uint32_t f2, b2;
-                bool cu2;
-                computeCellColors(lineIdx, c2, cell2, f2, b2, cu2);
-                if (b2 != runBg) break;
-                ++c2;
+        while (c < (int)rCols && vt_->row_cells_next(cells)) {
+            gvt::CodepointBuffer cb{cpBuf, 16, 0};
+            gvt::Style st{};
+            uint8_t sel = 0;
+            void* vals[3] = {&cb, &st, &sel};
+            vt_->row_cells_get_multi(cells, 3, keys, vals, nullptr);
+
+            uint32_t fg = ResolveStyleColor(st.fg, colors, defFg);
+            uint32_t bg = ResolveStyleColor(st.bg, colors, defBg);
+            if (st.flags & gvt::StyleFlagInverse) std::swap(fg, bg);
+            if (sel) bg = kSelBg;
+            if (showCursor && r == cursor.viewport_y && c == cursor.viewport_x && cursor.visual_style == 0) {
+                fg = defBg;
+                bg = cursorColor;
             }
-            RECT rr{padX_ + c * cellW_, y, padX_ + c2 * cellW_, y + cellH_};
-            FillRect(mem, &rr, getBrush(runBg));
-            c = c2;
+            if (st.flags & gvt::StyleFlagFaint) fg = ((fg >> 1) & 0x7F7F7F);
+
+            DrawCell& dc = lineBuf_[(size_t)c];
+            dc.fg = fg;
+            dc.bg = bg;
+            dc.flags = st.flags;
+            dc.textLen = 0;
+            dc.firstCp = 0;
+            dc.width = 1;
+            if (cb.len > 0) {
+                dc.firstCp = cpBuf[0];
+                int w = CodepointWidth(cpBuf[0]);
+                dc.width = (w == 2) ? 2 : 1;
+                size_t nCp = std::min<size_t>(cb.len, 16);
+                for (size_t k = 0; k < nCp && dc.textLen + 2 <= 16; ++k) {
+                    dc.textLen += cpToWide(cpBuf[k], dc.text + dc.textLen);
+                }
+            }
+            ++c;
         }
 
-        // Text
-        int maxCell = std::min(cols_, (int)row->cells.size());
-        for (int c = 0; c < maxCell; ++c) {
-            const Cell& cell = row->cells[(size_t)c];
-            if (cell.width == 0) continue;
-            if (cell.ch == 0) continue;
-            if (cell.ch == ' ' && cell.comb == 0) continue;
-            uint32_t fg, bg;
-            bool cur;
-            computeCellColors(lineIdx, c, cell, fg, bg, cur);
-            if (cell.flags & CF_HIDDEN) continue;
-            if (fg == bg) continue;
-
-            int fam = familyFor(cell.ch);
-            int bold = (cell.flags & CF_BOLD) ? 1 : 0;
-            SelectObject(mem, fonts_[fam][bold]);
-            SetTextColor(mem, RGB((fg >> 16) & 0xFF, (fg >> 8) & 0xFF, fg & 0xFF));
-
-            wchar_t wb[4];
-            int n = cpToWide(cell.ch, wb);
-            if (cell.comb && n < 3) n += cpToWide(cell.comb, wb + n);
-
-            int x = padX_ + c * cellW_;
-            int tx = x;
-            SetTextAlign(mem, TA_LEFT | TA_TOP | TA_NOUPDATECP);
-            if (cell.width == 2) {
-                SIZE sz{};
-                GetTextExtentPoint32W(mem, wb, n, &sz);
-                tx = x + (2 * cellW_ - (int)sz.cx) / 2;
-                if (tx < x) tx = x;
+        // 1) Batched background runs
+        int col = 0;
+        while (col < c) {
+            uint32_t runBg = lineBuf_[(size_t)col].bg;
+            int col2 = col + 1;
+            while (col2 < c && lineBuf_[(size_t)col2].bg == runBg) ++col2;
+            if (runBg != defBg) {
+                brush_->SetColor(ColorFromU32(runBg));
+                rt_->FillRectangle(D2D1::RectF((float)(padX_ + col * cellW_), y,
+                                               (float)(padX_ + col2 * cellW_), yBot),
+                                   brush_);
             }
-            ExtTextOutW(mem, tx, y + 1, 0, nullptr, wb, n, nullptr);
+            col = col2;
+        }
 
-            if (cell.flags & CF_UNDERLINE) {
-                RECT ur{x, y + cellH_ - 2, x + (int)cell.width * cellW_, y + cellH_ - 1};
-                FillRect(mem, &ur, getBrush(fg));
+        // 2) Batched narrow text runs + crisp YaHei wide glyphs
+        col = 0;
+        while (col < c) {
+            const DrawCell& dc = lineBuf_[(size_t)col];
+            if ((dc.flags & gvt::StyleFlagInvisible) || dc.textLen == 0 ||
+                (dc.textLen == 1 && dc.firstCp == ' ')) {
+                ++col;
+                continue;
             }
+
+            // Can we batch consecutive narrow ASCII/BMP monospace cells with identical style?
+            bool batchable = (dc.width == 1 && dc.textLen == 1 && dc.firstCp < 0x2E80 && !IsCjkCodepoint(dc.firstCp));
+            if (batchable) {
+                uint32_t runFg = dc.fg;
+                uint16_t runStyle = dc.flags & (gvt::StyleFlagBold | gvt::StyleFlagItalic);
+                int startCol = col;
+                runText.clear();
+                while (col < c) {
+                    const DrawCell& cur = lineBuf_[(size_t)col];
+                    if (cur.flags & gvt::StyleFlagInvisible) break;
+                    if (cur.textLen == 0) {
+                        // Allow spaces inside a run to keep runs long
+                        runText.push_back(L' ');
+                        ++col;
+                        continue;
+                    }
+                    if (cur.textLen == 1 && cur.firstCp == ' ') {
+                        runText.push_back(L' ');
+                        ++col;
+                        continue;
+                    }
+                    bool ok = (cur.width == 1 && cur.textLen == 1 &&
+                               cur.firstCp < 0x2E80 && !IsCjkCodepoint(cur.firstCp) &&
+                               cur.fg == runFg &&
+                               (cur.flags & (gvt::StyleFlagBold | gvt::StyleFlagItalic)) == runStyle);
+                    if (!ok) break;
+                    runText.push_back(cur.text[0]);
+                    ++col;
+                }
+                while (!runText.empty() && runText.back() == L' ') runText.pop_back();
+                if (!runText.empty()) {
+                    IDWriteTextFormat* fmt = (runStyle & gvt::StyleFlagBold) ? fmtBold_
+                                           : (runStyle & gvt::StyleFlagItalic) ? fmtItalic_
+                                                                               : fmtNormal_;
+                    if (fmt) {
+                        brush_->SetColor(ColorFromU32(runFg));
+                        float x0 = (float)(padX_ + startCol * cellW_);
+                        float x1 = x0 + (float)((int)runText.size() * cellW_ + cellW_);
+                        rt_->DrawText(runText.c_str(), (UINT32)runText.size(), fmt,
+                                      D2D1::RectF(x0, y, x1, yBot), brush_,
+                                      D2D1_DRAW_TEXT_OPTIONS_NONE);
+                    }
+                }
+            } else {
+                // Single cell (CJK wide char, emoji, symbol, or combining cluster)
+                bool useCjk = (dc.width == 2 || IsCjkCodepoint(dc.firstCp));
+                IDWriteTextFormat* fmt = nullptr;
+                if (useCjk) {
+                    fmt = (dc.flags & gvt::StyleFlagBold) ? fmtCjkBold_ : fmtCjkNormal_;
+                } else {
+                    fmt = (dc.flags & gvt::StyleFlagBold) ? fmtBold_
+                        : (dc.flags & gvt::StyleFlagItalic) ? fmtItalic_
+                                                            : fmtNormal_;
+                }
+                if (!fmt) fmt = fmtNormal_;
+                if (fmt) {
+                    brush_->SetColor(ColorFromU32(dc.fg));
+                    float x0 = (float)(padX_ + col * cellW_);
+                    float spanW = (float)(dc.width * cellW_);
+                    DWRITE_TEXT_ALIGNMENT prevAlign = fmt->GetTextAlignment();
+                    if (dc.width == 2) fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                    rt_->DrawText(dc.text, (UINT32)dc.textLen, fmt,
+                                  D2D1::RectF(x0, y, x0 + spanW, yBot), brush_,
+                                  D2D1_DRAW_TEXT_OPTIONS_NONE);
+                    if (dc.width == 2) fmt->SetTextAlignment(prevAlign);
+                }
+                ++col;
+            }
+        }
+
+        // 3) Underlines & strikethrough
+        for (int k = 0; k < c; ++k) {
+            const DrawCell& dc = lineBuf_[(size_t)k];
+            if (dc.flags & gvt::StyleFlagInvisible) continue;
+            if ((dc.flags & gvt::StyleUnderlineMask) != 0) {
+                float x0 = (float)(padX_ + k * cellW_);
+                brush_->SetColor(ColorFromU32(dc.fg));
+                rt_->FillRectangle(D2D1::RectF(x0, yBot - 2.0f, x0 + (float)(dc.width * cellW_), yBot - 1.0f), brush_);
+            }
+            if (dc.flags & gvt::StyleFlagStrikethrough) {
+                float x0 = (float)(padX_ + k * cellW_);
+                float mid = y + (float)(cellH_ / 2);
+                brush_->SetColor(ColorFromU32(dc.fg));
+                rt_->FillRectangle(D2D1::RectF(x0, mid, x0 + (float)(dc.width * cellW_), mid + 1.0f), brush_);
+            }
+        }
+        ++r;
+    }
+
+    // Non-block cursors (bar / underline)
+    if (showCursor && cursor.visual_style != 0) {
+        float cx = (float)(padX_ + cursor.viewport_x * cellW_);
+        float cy = (float)(padY_ + cursor.viewport_y * cellH_);
+        brush_->SetColor(ColorFromU32(cursorColor));
+        if (cursor.visual_style == 1) {
+            rt_->FillRectangle(D2D1::RectF(cx, cy, cx + 2.0f, cy + (float)cellH_), brush_);
+        } else {
+            rt_->FillRectangle(D2D1::RectF(cx, cy + (float)cellH_ - 2.0f, cx + (float)cellW_, cy + (float)cellH_), brush_);
         }
     }
 
-    drawComposition(mem, rc);
+    vt_->render_state_clean(renderState_);
 
-    BitBlt(target, 0, 0, W, H, mem, 0, 0, SRCCOPY);
-    SelectObject(mem, oldBmp);
-    DeleteObject(bmp);
-    DeleteDC(mem);
+    drawComposition(rc);
+
+    HRESULT hr = rt_->EndDraw();
+    if (hr == D2DERR_RECREATE_TARGET) {
+        discardRenderTarget();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
 }

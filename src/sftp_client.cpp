@@ -112,6 +112,39 @@ static bool ListDirectory(LIBSSH2_SFTP* sftp, const std::string& path,
             e.isDir = LIBSSH2_SFTP_S_ISDIR(attrs.permissions);
             e.isLink = LIBSSH2_SFTP_S_ISLNK(attrs.permissions);
         }
+        // Parse access, owner, group from longEntry ("drwxrwxr-x 2 pcl pcl ...")
+        if (longEntry[0] != '\0') {
+            std::string le(longEntry);
+            std::vector<std::string> toks;
+            size_t pos = 0;
+            while (pos < le.size() && toks.size() < 4) {
+                while (pos < le.size() && (le[pos] == ' ' || le[pos] == '\t')) ++pos;
+                if (pos >= le.size()) break;
+                size_t end = pos;
+                while (end < le.size() && le[end] != ' ' && le[end] != '\t') ++end;
+                toks.push_back(le.substr(pos, end - pos));
+                pos = end;
+            }
+            if (toks.size() >= 1 && toks[0].size() >= 10) e.access = toks[0];
+            if (toks.size() >= 3) e.owner = toks[2];
+            if (toks.size() >= 4) e.group = toks[3];
+        }
+        if (e.access.empty() && (attrs.flags & LIBSSH2_SFTP_ATTR_PERMISSIONS)) {
+            uint32_t p = attrs.permissions;
+            char m[11] = "----------";
+            if (e.isDir) m[0] = 'd';
+            else if (e.isLink) m[0] = 'l';
+            if (p & 0400) m[1] = 'r';
+            if (p & 0200) m[2] = 'w';
+            if (p & 0100) m[3] = 'x';
+            if (p & 0040) m[4] = 'r';
+            if (p & 0020) m[5] = 'w';
+            if (p & 0010) m[6] = 'x';
+            if (p & 0004) m[7] = 'r';
+            if (p & 0002) m[8] = 'w';
+            if (p & 0001) m[9] = 'x';
+            e.access = m;
+        }
         if (e.isLink) {
             std::string full = RemoteJoin(dirPath, nm);
             LIBSSH2_SFTP_ATTRIBUTES tgt{};
@@ -156,7 +189,7 @@ static bool DoDownload(LIBSSH2_SFTP* sftp, const std::string& remote, const std:
     if (libssh2_sftp_fstat_ex(rh, &attrs, 0) == 0 && (attrs.flags & LIBSSH2_SFTP_ATTR_SIZE))
         total = attrs.filesize;
 
-    std::vector<char> buf(65536);
+    std::vector<char> buf(512 * 1024);
     uint64_t done = 0;
     ULONGLONG lastProg = 0;
     bool ok = true;
@@ -230,7 +263,7 @@ static bool DoUpload(LIBSSH2_SFTP* sftp, const std::wstring& local, const std::s
         return false;
     }
 
-    std::vector<char> buf(65536);
+    std::vector<char> buf(512 * 1024);
     uint64_t done = 0;
     ULONGLONG lastProg = 0;
     bool ok = true;

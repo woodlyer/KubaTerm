@@ -33,7 +33,7 @@ static std::wstring DecodeVal(const std::string& s) {
 }
 
 std::wstring ConfigFilePath() {
-    return JoinPathW(GetAppDataDir(), L"GobaXterm.ini");
+    return JoinPathW(ExeDir(), L"KubaTerm.ini");
 }
 
 std::wstring AppConfig::HostKeyId(const std::wstring& host, int port) {
@@ -56,12 +56,12 @@ std::wstring AppConfig::EncryptPassword(const std::wstring& plain) {
     in.pbData = (BYTE*)bytes.data();
     in.cbData = (DWORD)bytes.size();
     DATA_BLOB out{};
-    static const wchar_t* entropyText = L"GobaXterm.Password.v1";
+    static const wchar_t* entropyText = L"KubaTerm.Password.v1";
     std::string ent = WideToUtf8(entropyText);
     DATA_BLOB entBlob{};
     entBlob.pbData = (BYTE*)ent.data();
     entBlob.cbData = (DWORD)ent.size();
-    if (!CryptProtectData(&in, L"GobaXterm", &entBlob, nullptr, nullptr,
+    if (!CryptProtectData(&in, L"KubaTerm", &entBlob, nullptr, nullptr,
                           CRYPTPROTECT_UI_FORBIDDEN, &out)) {
         return L"";
     }
@@ -78,7 +78,7 @@ std::wstring AppConfig::DecryptPassword(const std::wstring& enc) {
     DATA_BLOB in{};
     in.pbData = data.data();
     in.cbData = (DWORD)data.size();
-    std::string ent = WideToUtf8(L"GobaXterm.Password.v1");
+    std::string ent = WideToUtf8(L"KubaTerm.Password.v1");
     DATA_BLOB entBlob{};
     entBlob.pbData = (BYTE*)ent.data();
     entBlob.cbData = (DWORD)ent.size();
@@ -95,7 +95,10 @@ std::wstring AppConfig::DecryptPassword(const std::wstring& enc) {
 void AppConfig::load() {
     std::wstring path = ConfigFilePath();
     std::ifstream in(path, std::ios::binary);
-    if (!in) in.clear();
+    if (!in) {
+        save();
+        return;
+    }
 
     std::string section;
     std::vector<std::pair<std::wstring, std::wstring>> knownEntries;
@@ -195,7 +198,7 @@ void AppConfig::save() {
     std::string text;
     auto addLine = [&](const std::wstring& s) { text += WideToUtf8(s) + "\n"; };
 
-    addLine(L"# GobaXterm configuration v1");
+    addLine(L"# KubaTerm configuration v1");
     addLine(L"[General]");
     addLine(L"FontName=" + Utf8ToWide(EncodeVal(fontName)));
     addLine(L"FontHeight=" + std::to_wstring(fontHeight));

@@ -1,7 +1,7 @@
 // Message handlers and application entry (included by app.cpp)
 
 static void AppLog(const std::wstring& s) {
-    std::wstring path = JoinPathW(GetAppDataDir(), L"GobaXterm.log");
+    std::wstring path = JoinPathW(ExeDir(), L"KubaTerm.log");
     FILE* f = nullptr;
     _wfopen_s(&f, path.c_str(), L"a, ccs=UTF-8");
     if (f) {
@@ -15,8 +15,9 @@ static void AppLog(const std::wstring& s) {
 
 int App::Impl::run(HINSTANCE hInst, int nCmdShow) {
     config.load();
-    showSftp_ = config.autoSftp;
-    sftpWidth_ = config.sftpWidth;
+    showSftp_ = true;
+    sidebarTab_ = 0;
+    sftpWidth_ = std::max(200, config.sftpWidth);
     if (!createMain(hInst, nCmdShow)) return 1;
     ParsePrefill();
     if (!prefill_.name.empty() && prefill_.host.empty()) hasPrefill_ = false;
@@ -25,11 +26,12 @@ int App::Impl::run(HINSTANCE hInst, int nCmdShow) {
     }
     if (autoConnect_ && hasPrefill_ && !prefill_.host.empty()) {
         OpenSession(prefill_);
-    } else {
+    } else if (hasPrefill_ && !prefill_.host.empty()) {
         SessionConfig out;
-        if (ShowSessionsDialog(hwnd_, config, out, hasPrefill_ ? &prefill_ : nullptr)) {
+        if (ShowSessionsDialog(hwnd_, config, out, &prefill_)) {
             OpenSession(out);
         }
+        RefreshSidebar();
     }
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -38,6 +40,331 @@ int App::Impl::run(HINSTANCE hInst, int nCmdShow) {
         DispatchMessageW(&msg);
     }
     return (int)msg.wParam;
+}
+
+// ===========================================================================
+// MobaXterm-style Left Icon Rail, Quick Connect & User Sessions Sidebar
+// ===========================================================================
+bool App::Impl::IsSavedSessionConnected(const SessionConfig& sc) const {
+    for (const auto& sp : sessions_) {
+        if (sp->connected &&
+            ToLowerW(sp->cfg.host) == ToLowerW(sc.host) &&
+            sp->cfg.port == sc.port &&
+            sp->cfg.username == sc.username) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<int> App::Impl::FilteredSavedIndices() const {
+    std::vector<int> out;
+    std::wstring f = ToLowerW(TrimW(quickFilter_));
+    for (int i = 0; i < (int)config.sessions.size(); ++i) {
+        const auto& s = config.sessions[(size_t)i];
+        if (f.empty()) {
+            out.push_back(i);
+            continue;
+        }
+        std::wstring hay = ToLowerW(s.name + L" " + s.host + L" " + s.username);
+        if (hay.find(f) != std::wstring::npos) out.push_back(i);
+    }
+    return out;
+}
+
+void App::Impl::HandleQuickConnectEnter() {
+    std::wstring q = TrimW(quickFilter_);
+    if (q.empty()) return;
+    auto list = FilteredSavedIndices();
+    if (!list.empty()) {
+        OpenSession(config.sessions[(size_t)list[0]]);
+        SetWindowTextW(quickEdit_, L"");
+        return;
+    }
+    // Parse user@host[:port] or host[:port]
+    SessionConfig sc;
+    sc.port = 22;
+    sc.backspace = config.defaultBackspace;
+    sc.showSftp = config.autoSftp;
+    std::wstring rest = q;
+    size_t at = rest.find_last_of(L'@');
+    if (at != std::wstring::npos) {
+        sc.username = rest.substr(0, at);
+        rest = rest.substr(at + 1);
+    }
+    size_t colon = rest.rfind(L':');
+    if (colon != std::wstring::npos) {
+        int p = _wtoi(rest.substr(colon + 1).c_str());
+        if (p > 0 && p <= 65535) {
+            sc.port = p;
+            rest = rest.substr(0, colon);
+        }
+    }
+    sc.host = rest;
+    if (sc.host.empty()) return;
+    if (sc.username.empty()) {
+        sc.name = sc.host;
+        SessionConfig out;
+        if (ShowSessionsDialog(hwnd_, config, out, &sc)) {
+            RefreshSidebar();
+            OpenSession(out);
+        }
+    } else {
+        sc.name = sc.host + L" (" + sc.username + L")";
+        OpenSession(sc);
+    }
+    SetWindowTextW(quickEdit_, L"");
+}
+
+void App::Impl::PaintRail(HDC dc, const RECT& rc) {
+    HBRUSH bg = CreateSolidBrush(RGB(240, 240, 240));
+    FillRect(dc, &rc, bg);
+    DeleteObject(bg);
+
+    RECT border{rc.right - 1, rc.top, rc.right, rc.bottom};
+    HBRUSH brd = CreateSolidBrush(RGB(206, 206, 206));
+    FillRect(dc, &border, brd);
+    DeleteObject(brd);
+
+    auto drawBtn = [&](int idx, int topY, const wchar_t* glyph, COLORREF glyphColor) {
+        RECT r{2, topY, rc.right - 2, topY + 34};
+        bool active = (sidebarTab_ == idx);
+        if (active) {
+            HPEN pen = CreatePen(PS_SOLID, 1, RGB(180, 195, 215));
+            HBRUSH wb = CreateSolidBrush(RGB(255, 255, 255));
+            HGDIOBJ op = SelectObject(dc, pen);
+            HGDIOBJ ob = SelectObject(dc, wb);
+            RoundRect(dc, r.left, r.top, r.right, r.bottom, 4, 4);
+            SelectObject(dc, ob);
+            SelectObject(dc, op);
+            DeleteObject(wb);
+            DeleteObject(pen);
+        }
+        HFONT f = CreateFontW(-18, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                              OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                              DEFAULT_PITCH | FF_SWISS, L"Segoe UI Symbol");
+        HGDIOBJ of = SelectObject(dc, f ? f : uiFont_);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, active ? glyphColor : RGB(120, 128, 138));
+        DrawTextW(dc, glyph, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        SelectObject(dc, of);
+        if (f) DeleteObject(f);
+    };
+
+    // Tab 0: Sessions (Gold Star), Tab 1: SFTP (Folder)
+    drawBtn(0, 6, L"\u2605", RGB(230, 175, 20));
+    drawBtn(1, 46, L"\U0001F4C1", RGB(60, 135, 210));
+}
+
+void App::Impl::OnRailClick(int, int y) {
+    int target = -1;
+    if (y >= 6 && y <= 40) target = 0;
+    else if (y >= 46 && y <= 80) target = 1;
+    if (target < 0) return;
+    sidebarTab_ = target;
+    if (sidebarTab_ == 1) {
+        Session* a = ActiveSession();
+        if (a && a->connected && (!a->sftp || !a->sftp->isRunning())) {
+            a->wantSftp = true;
+            StartSftp(a);
+        }
+    }
+    Layout();
+}
+
+void App::Impl::PaintSessionsList(HDC dc, const RECT& rc) {
+    HBRUSH bg = CreateSolidBrush(RGB(255, 255, 255));
+    FillRect(dc, &rc, bg);
+    DeleteObject(bg);
+
+    RECT rBorder{rc.right - 1, rc.top, rc.right, rc.bottom};
+    HBRUSH rb = CreateSolidBrush(RGB(210, 210, 210));
+    FillRect(dc, &rBorder, rb);
+    DeleteObject(rb);
+
+    HGDIOBJ oldFont = SelectObject(dc, uiFont_ ? uiFont_ : tabFont_);
+    SetBkMode(dc, TRANSPARENT);
+
+    // Header: "User sessions"
+    RECT hdr{8, 6, rc.right - 6, 28};
+    SetTextColor(dc, RGB(40, 48, 60));
+    DrawTextW(dc, L"User sessions", -1, &hdr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+    auto items = FilteredSavedIndices();
+    int y = 30;
+    const int rowH = 24;
+    if (items.empty()) {
+        RECT emptyR{16, y + 6, rc.right - 8, y + 48};
+        SetTextColor(dc, RGB(130, 138, 148));
+        DrawTextW(dc, L"No saved sessions.\nClick + or right-click to add.", -1, &emptyR, DT_LEFT | DT_WORDBREAK);
+    }
+    for (int idx : items) {
+        if (y >= rc.bottom) break;
+        const auto& sc = config.sessions[(size_t)idx];
+        bool sel = (idx == selectedSavedIdx_);
+        bool conn = IsSavedSessionConnected(sc);
+
+        RECT rowR{4, y, rc.right - 4, y + rowH};
+        if (sel) {
+            HBRUSH sb = CreateSolidBrush(RGB(0, 120, 215));
+            FillRect(dc, &rowR, sb);
+            DeleteObject(sb);
+        }
+
+        // Small gold SSH key badge
+        RECT badge{16, y + 5, 30, y + 19};
+        HBRUSH kb = CreateSolidBrush(RGB(34, 38, 46));
+        FillRect(dc, &badge, kb);
+        DeleteObject(kb);
+        SetTextColor(dc, RGB(240, 195, 45));
+        DrawTextW(dc, L">_", 2, &badge, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+        std::wstring label = sc.name;
+        if (label.empty()) {
+            label = sc.host + (sc.username.empty() ? L"" : (L" (" + sc.username + L")"));
+        }
+        RECT textR{36, y, rc.right - (conn ? 24 : 8), y + rowH};
+        SetTextColor(dc, sel ? RGB(255, 255, 255) : RGB(30, 30, 30));
+        DrawTextW(dc, label.c_str(), (int)label.size(), &textR,
+                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+        if (conn) {
+            HBRUSH gb = CreateSolidBrush(RGB(46, 204, 113));
+            HPEN gp = CreatePen(PS_SOLID, 1, RGB(46, 204, 113));
+            HGDIOBJ op = SelectObject(dc, gp);
+            HGDIOBJ ob = SelectObject(dc, gb);
+            Ellipse(dc, rc.right - 18, y + 8, rc.right - 10, y + 16);
+            SelectObject(dc, ob);
+            SelectObject(dc, op);
+            DeleteObject(gb);
+            DeleteObject(gp);
+        }
+        y += rowH;
+    }
+    SelectObject(dc, oldFont);
+}
+
+void App::Impl::OnSessionsClick(int x, int y, bool dblClick, bool rightClick) {
+    auto items = FilteredSavedIndices();
+    int hitIdx = -1;
+    if (y >= 30) {
+        int pos = (y - 30) / 24;
+        if (pos >= 0 && pos < (int)items.size()) hitIdx = items[(size_t)pos];
+    }
+    selectedSavedIdx_ = hitIdx;
+    RefreshSidebar();
+
+    if (dblClick && hitIdx >= 0) {
+        OpenSession(config.sessions[(size_t)hitIdx]);
+        return;
+    }
+    if (rightClick) {
+        HMENU menu = CreatePopupMenu();
+        if (!menu) return;
+        if (hitIdx >= 0) {
+            AppendMenuW(menu, MF_STRING, 1, L"Connect");
+            AppendMenuW(menu, MF_STRING, 2, L"Edit session...");
+            AppendMenuW(menu, MF_STRING, 3, L"Delete session");
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        }
+        AppendMenuW(menu, MF_STRING, 4, L"New session...");
+        POINT pt{x, y};
+        ClientToScreen(sessionsWnd_, &pt);
+        SetForegroundWindow(hwnd_);
+        int cmd = (int)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd_, nullptr);
+        DestroyMenu(menu);
+        if (cmd == 1 && hitIdx >= 0) {
+            OpenSession(config.sessions[(size_t)hitIdx]);
+        } else if (cmd == 2 && hitIdx >= 0) {
+            SessionConfig out;
+            if (ShowSessionsDialog(hwnd_, config, out, &config.sessions[(size_t)hitIdx])) {
+                OpenSession(out);
+            }
+            RefreshSidebar();
+        } else if (cmd == 3 && hitIdx >= 0) {
+            std::wstring msg = L"Delete saved session \"" + config.sessions[(size_t)hitIdx].name + L"\"?";
+            if (MessageBoxW(hwnd_, msg.c_str(), L"KubaTerm", MB_YESNO | MB_ICONQUESTION) == IDYES) {
+                config.sessions.erase(config.sessions.begin() + hitIdx);
+                selectedSavedIdx_ = -1;
+                config.save();
+                RefreshSidebar();
+            }
+        } else if (cmd == 4) {
+            MenuNewSession();
+        }
+    }
+}
+
+LRESULT CALLBACK App::Impl::RailWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    Impl* self = nullptr;
+    if (msg == WM_NCCREATE) {
+        auto* cs = (CREATESTRUCTW*)lParam;
+        self = (Impl*)cs->lpCreateParams;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)self);
+    } else {
+        self = (Impl*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    }
+    if (!self) return DefWindowProcW(hwnd, msg, wParam, lParam);
+    switch (msg) {
+        case WM_ERASEBKGND: return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC dc = BeginPaint(hwnd, &ps);
+            RECT rc; GetClientRect(hwnd, &rc);
+            if (dc) self->PaintRail(dc, rc);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_LBUTTONDOWN:
+            self->OnRailClick(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+            return 0;
+        default: break;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+LRESULT CALLBACK App::Impl::SessionsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    Impl* self = nullptr;
+    if (msg == WM_NCCREATE) {
+        auto* cs = (CREATESTRUCTW*)lParam;
+        self = (Impl*)cs->lpCreateParams;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)self);
+    } else {
+        self = (Impl*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    }
+    if (!self) return DefWindowProcW(hwnd, msg, wParam, lParam);
+    switch (msg) {
+        case WM_ERASEBKGND: return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC dc = BeginPaint(hwnd, &ps);
+            RECT rc; GetClientRect(hwnd, &rc);
+            if (dc) self->PaintSessionsList(dc, rc);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_LBUTTONDOWN:
+            self->OnSessionsClick(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), false, false);
+            return 0;
+        case WM_LBUTTONDBLCLK:
+            self->OnSessionsClick(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), true, false);
+            return 0;
+        case WM_RBUTTONUP:
+            self->OnSessionsClick(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), false, true);
+            return 0;
+        default: break;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+LRESULT CALLBACK App::Impl::QuickEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto* self = (Impl*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (self && msg == WM_KEYDOWN && wParam == VK_RETURN) {
+        self->HandleQuickConnectEnter();
+        return 0;
+    }
+    if (self && self->origQuickProc_) return CallWindowProcW(self->origQuickProc_, hwnd, msg, wParam, lParam);
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
 void App::Impl::OnShellState(ShellStateMsg* msg) {
@@ -51,6 +378,7 @@ void App::Impl::OnShellState(ShellStateMsg* msg) {
         if (s->wantSftp && (!s->sftp || !s->sftp->isRunning())) StartSftp(s);
         UpdateTabBar();
         UpdateStatusBar();
+        RefreshSidebar();
         if (IsActive(s)) UpdateSftpPanelForActive();
     } else if (msg->state == 2) {
         s->connected = false;
@@ -65,6 +393,7 @@ void App::Impl::OnShellState(ShellStateMsg* msg) {
         StopSftp(s);
         UpdateTabBar();
         UpdateStatusBar();
+        RefreshSidebar();
         if (IsActive(s)) UpdateSftpPanelForActive();
     } else {
         s->connected = false;
@@ -76,6 +405,7 @@ void App::Impl::OnShellState(ShellStateMsg* msg) {
         StopSftp(s);
         UpdateTabBar();
         UpdateStatusBar();
+        RefreshSidebar();
         if (IsActive(s)) UpdateSftpPanelForActive();
     }
 }
@@ -305,28 +635,35 @@ LRESULT App::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         case WM_PAINT: {
             PAINTSTRUCT ps;
             HDC dc = BeginPaint(hwnd, &ps);
-            if (sessions_.empty() && dc) {
+            if (dc) {
                 RECT rc;
                 GetClientRect(hwnd, &rc);
                 FillRect(dc, &rc, GetSysColorBrush(COLOR_BTNFACE));
-                SetBkMode(dc, TRANSPARENT);
-                if (welcomeFont_) {
-                    HGDIOBJ old = SelectObject(dc, welcomeFont_);
-                    SetTextColor(dc, RGB(46, 105, 180));
-                    RECT r = rc;
-                    r.top += 120;
-                    r.bottom = r.top + 52;
-                    DrawTextW(dc, L"GobaXterm", -1, &r, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
-                    SelectObject(dc, old);
-                }
-                if (uiFont_) {
-                    HGDIOBJ old = SelectObject(dc, uiFont_);
-                    SetTextColor(dc, RGB(70, 78, 90));
-                    RECT r = rc;
-                    r.top += 180;
-                    r.bottom = r.top + 80;
-                    DrawTextW(dc, L"SSH terminal + SFTP client  -  UTF-8 and Chinese IME ready\n\nPress Ctrl+Shift+N to create a new session, or choose Session > New Session...", -1, &r, DT_CENTER | DT_WORDBREAK);
-                    SelectObject(dc, old);
+                if (sessions_.empty()) {
+                    int sideW = showSftp_ ? std::max(180, std::min((int)(rc.right - rc.left) - 240, sftpWidth_)) : 0;
+                    RECT termR{sideW + (showSftp_ ? 4 : 0), kTopBarHeight, rc.right, rc.bottom - 24};
+                    HBRUSH dark = CreateSolidBrush(RGB(16, 16, 16));
+                    FillRect(dc, &termR, dark);
+                    DeleteObject(dark);
+                    SetBkMode(dc, TRANSPARENT);
+                    if (welcomeFont_) {
+                        HGDIOBJ old = SelectObject(dc, welcomeFont_);
+                        SetTextColor(dc, RGB(90, 155, 235));
+                        RECT r = termR;
+                        r.top += 120;
+                        r.bottom = r.top + 52;
+                        DrawTextW(dc, L"KubaTerm", -1, &r, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+                        SelectObject(dc, old);
+                    }
+                    if (uiFont_) {
+                        HGDIOBJ old = SelectObject(dc, uiFont_);
+                        SetTextColor(dc, RGB(155, 162, 172));
+                        RECT r = termR;
+                        r.top += 180;
+                        r.bottom = r.top + 80;
+                        DrawTextW(dc, L"Double-click a session on the left, type in Quick connect, or click + to start.", -1, &r, DT_CENTER | DT_WORDBREAK);
+                        SelectObject(dc, old);
+                    }
                 }
             }
             EndPaint(hwnd, &ps);
@@ -337,6 +674,14 @@ LRESULT App::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             return 0;
         case WM_COMMAND: {
             int id = LOWORD(wParam);
+            int code = HIWORD(wParam);
+            if (id == IDC_QUICK_CONNECT && code == EN_CHANGE && quickEdit_) {
+                wchar_t buf[256] = {0};
+                GetWindowTextW(quickEdit_, buf, 256);
+                quickFilter_ = buf;
+                RefreshSidebar();
+                return 0;
+            }
             if ((id >= IDM_SESSION_SAVED_BASE && id < IDM_SESSION_SAVED_BASE + 10000) ||
                 (id >= 40000 && id < 41000)) {
                 ExecuteMenuCommand(id);
@@ -369,8 +714,7 @@ LRESULT App::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             int y = GET_Y_LPARAM(lParam);
             RECT rc;
             GetClientRect(hwnd, &rc);
-            Session* a = ActiveSession();
-            if (showSftp_ && a && y >= 32 && y < rc.bottom - 24 &&
+            if (showSftp_ && y >= 0 && y < rc.bottom - 24 &&
                 x >= sftpWidth_ - 4 && x <= sftpWidth_ + 8) {
                 draggingSplitter_ = true;
                 SetCapture(hwnd);
@@ -380,7 +724,7 @@ LRESULT App::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         case WM_MOUSEMOVE: {
             if (draggingSplitter_) {
                 int x = GET_X_LPARAM(lParam);
-                int nw = std::max(220, std::min(640, x));
+                int nw = std::max(180, std::min(640, x));
                 if (nw != sftpWidth_) {
                     sftpWidth_ = nw;
                     config.sftpWidth = nw;
@@ -404,7 +748,7 @@ LRESULT App::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 ScreenToClient(hwnd, &pt);
                 RECT rc;
                 GetClientRect(hwnd, &rc);
-                if (showSftp_ && ActiveSession() && pt.y >= 32 && pt.y < rc.bottom - 24 &&
+                if (showSftp_ && pt.y >= 0 && pt.y < rc.bottom - 24 &&
                     pt.x >= sftpWidth_ - 4 && pt.x <= sftpWidth_ + 8) {
                     SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
                     return TRUE;
@@ -417,8 +761,8 @@ LRESULT App::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 bool anyConnected = false;
                 for (auto& sp : sessions_) if (sp->connected) anyConnected = true;
                 if (anyConnected) {
-                    if (MessageBoxW(hwnd, L"Close GobaXterm and disconnect active sessions?",
-                                    L"GobaXterm", MB_YESNO | MB_ICONQUESTION) != IDYES) {
+                    if (MessageBoxW(hwnd, L"Close KubaTerm and disconnect active sessions?",
+                                    L"KubaTerm", MB_YESNO | MB_ICONQUESTION) != IDYES) {
                         return 0;
                     }
                 }

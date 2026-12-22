@@ -1,37 +1,108 @@
 #include "terminal.h"
+#include "ghostty_vt.h"
+#include "resource.h"
 #include <windowsx.h>
 #include <imm.h>
+#include <d2d1.h>
+#include <dwrite.h>
 #include <cstring>
 #include <cstdlib>
+#include <chrono>
 
-static const wchar_t* kTermClass = L"GobaXtermTerminal";
-static const uint32_t kDefFg = 0xECECEC;
-static const uint32_t kDefBg = 0x1E1E1E;
+static const wchar_t* kTermClass = L"KubaTermTerminal";
+static const uint32_t kDefFg = 0xE5E5E5;
+static const uint32_t kDefBg = 0x101010;
 static const uint32_t kSelBg = 0x264F78;
 
-enum CellFlags : uint8_t {
-    CF_BOLD      = 1,
-    CF_DIM       = 2,
-    CF_ITALIC    = 4,
-    CF_UNDERLINE = 8,
-    CF_BLINK     = 16,
-    CF_INVERSE   = 32,
-    CF_HIDDEN    = 64,
-};
+static UINT GetWindowDpiSafe(HWND hwnd) {
+    using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
+    static GetDpiForWindowFn fn = []() -> GetDpiForWindowFn {
+        HMODULE u32 = GetModuleHandleW(L"user32.dll");
+        return u32 ? reinterpret_cast<GetDpiForWindowFn>(GetProcAddress(u32, "GetDpiForWindow")) : nullptr;
+    }();
+    if (fn && hwnd) {
+        UINT dpi = fn(hwnd);
+        if (dpi >= 96) return dpi;
+    }
+    HDC dc = GetDC(hwnd);
+    UINT dpi = dc ? (UINT)GetDeviceCaps(dc, LOGPIXELSX) : 96;
+    if (dc) ReleaseDC(hwnd, dc);
+    return dpi >= 96 ? dpi : 96;
+}
 
-struct Cell {
-    uint32_t ch = ' ';
-    uint32_t comb = 0;
-    uint32_t fg = kDefFg;
-    uint32_t bg = kDefBg;
-    uint8_t flags = 0;
-    uint8_t width = 1; // 0 = continuation cell, 1 = narrow, 2 = wide
-};
+static gvt::Key MapVkToGhosttyKey(WPARAM vk) {
+    if (vk >= 'A' && vk <= 'Z') return (gvt::Key)(gvt::KeyA + (int)(vk - 'A'));
+    if (vk >= '0' && vk <= '9') return (gvt::Key)(gvt::KeyDigit0 + (int)(vk - '0'));
+    switch (vk) {
+        case VK_BACK: return gvt::KeyBackspace;
+        case VK_TAB: return gvt::KeyTab;
+        case VK_RETURN: return gvt::KeyEnter;
+        case VK_ESCAPE: return gvt::KeyEscape;
+        case VK_SPACE: return gvt::KeySpace;
+        case VK_PRIOR: return gvt::KeyPageUp;
+        case VK_NEXT: return gvt::KeyPageDown;
+        case VK_END: return gvt::KeyEnd;
+        case VK_HOME: return gvt::KeyHome;
+        case VK_LEFT: return gvt::KeyArrowLeft;
+        case VK_UP: return gvt::KeyArrowUp;
+        case VK_RIGHT: return gvt::KeyArrowRight;
+        case VK_DOWN: return gvt::KeyArrowDown;
+        case VK_INSERT: return gvt::KeyInsert;
+        case VK_DELETE: return gvt::KeyDelete;
+        case VK_F1: return gvt::KeyF1;
+        case VK_F2: return gvt::KeyF2;
+        case VK_F3: return gvt::KeyF3;
+        case VK_F4: return gvt::KeyF4;
+        case VK_F5: return gvt::KeyF5;
+        case VK_F6: return gvt::KeyF6;
+        case VK_F7: return gvt::KeyF7;
+        case VK_F8: return gvt::KeyF8;
+        case VK_F9: return gvt::KeyF9;
+        case VK_F10: return gvt::KeyF10;
+        case VK_F11: return gvt::KeyF11;
+        case VK_F12: return gvt::KeyF12;
+        case VK_OEM_MINUS: return gvt::KeyMinus;
+        case VK_OEM_PLUS: return gvt::KeyEqual;
+        case VK_OEM_4: return gvt::KeyBracketLeft;
+        case VK_OEM_6: return gvt::KeyBracketRight;
+        case VK_OEM_5: return gvt::KeyBackslash;
+        case VK_OEM_1: return gvt::KeySemicolon;
+        case VK_OEM_7: return gvt::KeyQuote;
+        case VK_OEM_3: return gvt::KeyBackquote;
+        case VK_OEM_COMMA: return gvt::KeyComma;
+        case VK_OEM_PERIOD: return gvt::KeyPeriod;
+        case VK_OEM_2: return gvt::KeySlash;
+        default: return gvt::KeyUnidentified;
+    }
+}
 
-struct Row {
-    std::vector<Cell> cells;
-    bool wrapped = false;
-};
+static uint32_t UnshiftedCodepointForVk(WPARAM vk) {
+    if (vk >= 'A' && vk <= 'Z') return (uint32_t)('a' + (vk - 'A'));
+    if (vk >= '0' && vk <= '9') return (uint32_t)vk;
+    switch (vk) {
+        case VK_SPACE: return ' ';
+        case VK_OEM_MINUS: return '-';
+        case VK_OEM_PLUS: return '=';
+        case VK_OEM_4: return '[';
+        case VK_OEM_6: return ']';
+        case VK_OEM_5: return '\\';
+        case VK_OEM_1: return ';';
+        case VK_OEM_7: return '\'';
+        case VK_OEM_3: return '`';
+        case VK_OEM_COMMA: return ',';
+        case VK_OEM_PERIOD: return '.';
+        case VK_OEM_2: return '/';
+        default: return 0;
+    }
+}
+
+static uint16_t CurrentMods() {
+    uint16_t m = 0;
+    if (GetKeyState(VK_SHIFT) & 0x8000) m |= gvt::ModShift;
+    if (GetKeyState(VK_CONTROL) & 0x8000) m |= gvt::ModControl;
+    if (GetKeyState(VK_MENU) & 0x8000) m |= gvt::ModAlt;
+    return m;
+}
 
 struct Terminal::Impl {
     HWND hwnd_ = nullptr;
@@ -43,78 +114,73 @@ struct Terminal::Impl {
     std::function<void(int, int)> onResize_;
     std::function<void(const std::wstring&)> onTitle_;
 
-    // --- Screen state ---
+    // --- libghostty-vt handles ---
+    const gvt::Api* vt_ = nullptr;
+    intptr_t term_ = 0;
+    intptr_t renderState_ = 0;
+    intptr_t rowIter_ = 0;
+    intptr_t rowCells_ = 0;
+    intptr_t keyEnc_ = 0;
+    intptr_t keyEv_ = 0;
+    intptr_t mouseEnc_ = 0;
+    intptr_t mouseEv_ = 0;
+    intptr_t selGesture_ = 0;
+    intptr_t gestPress_ = 0;
+    intptr_t gestDrag_ = 0;
+    intptr_t gestRelease_ = 0;
+    intptr_t search_ = 0;
+
     int cols_ = 80;
     int rows_ = 24;
-    std::vector<Row> mainGrid_;
-    std::vector<Row> altGrid_;
-    std::vector<Row> scrollback_;
-    bool altActive_ = false;
-
-    int cx_ = 0;
-    int cy_ = 0;
-    int scrollTop_ = 0;
-    int scrollBottom_ = 23;
-
-    uint32_t curFg_ = kDefFg;
-    uint32_t curBg_ = kDefBg;
-    uint8_t curFlags_ = 0;
-
-    bool autoWrap_ = true;
-    bool originMode_ = false;
-    bool insertMode_ = false;
-    bool cursorVisible_ = true;
-    bool cursorKeyApp_ = false;
-    bool keypadApp_ = false;
-    bool bracketedPaste_ = false;
-    bool newlineMode_ = false;
-    bool cursorBlink_ = true;
-
-    int savedCx_ = 0, savedCy_ = 0;
-    uint32_t savedFg_ = kDefFg, savedBg_ = kDefBg;
-    uint8_t savedFlags_ = 0;
-    bool savedOrigin_ = false;
-
-    std::vector<uint8_t> tabStops_;
-
     int scrollbackMax_ = 2000;
-    int scrollOffset_ = 0; // lines above the live screen
 
-    // Selection (absolute line index: scrollback then active screen)
-    bool hasSelection_ = false;
-    bool selecting_ = false;
-    int selAnchorLine_ = 0, selAnchorCol_ = 0;
-    int selEndLine_ = 0, selEndCol_ = 0;
+    // Last rendered cursor viewport coords (for IME positioning)
+    int curX_ = 0;
+    int curY_ = 0;
+    bool curBlink_ = true;
 
-    // --- Font / rendering state ---
+    // Lightweight OSC 0/2 title sniffer
+    int oscState_ = 0; // 0=idle, 1=saw ESC, 2=in OSC, 3=in OSC saw ESC
+    std::string oscBuf_;
+
+    // --- Direct2D / DirectWrite rendering state ---
     std::wstring fontName_ = L"Consolas";
     int fontHeight_ = 16;
-    HFONT fonts_[3][2] = {}; // 0=primary, 1=CJK, 2=symbol ; [][0]=normal [][1]=bold
+    UINT dpi_ = 96;
+    ID2D1HwndRenderTarget* rt_ = nullptr;
+    ID2D1SolidColorBrush* brush_ = nullptr;
+    IDWriteTextFormat* fmtNormal_ = nullptr;
+    IDWriteTextFormat* fmtBold_ = nullptr;
+    IDWriteTextFormat* fmtItalic_ = nullptr;
+    IDWriteTextFormat* fmtCjkNormal_ = nullptr;
+    IDWriteTextFormat* fmtCjkBold_ = nullptr;
     LOGFONTW primaryLf_{};
-    HDC measureDc_ = nullptr;
     int cellW_ = 8;
     int cellH_ = 18;
     int padX_ = 6;
     int padY_ = 4;
-    std::unordered_map<uint32_t, int> glyphCache_;
-    std::unordered_map<uint32_t, HBRUSH> brushes_;
+    bool renderTimerActive_ = false;
+    bool scrollbarDirty_ = false;
+
+    struct DrawCell {
+        wchar_t text[16];
+        int textLen;
+        uint32_t firstCp;
+        uint32_t fg;
+        uint32_t bg;
+        uint16_t flags;
+        int width;
+    };
+    std::vector<DrawCell> lineBuf_;
 
     bool focused_ = false;
     bool cursorOn_ = true;
     bool connected_ = false;
-    bool dirty_ = false;
-
-    // --- Input / IME state ---
-    int mouseMode_ = 0; // 0 none, 1 click, 2 drag, 3 any motion
-    bool mouseSgr_ = false;
-    bool mouseFocus_ = false;
+    bool selecting_ = false;
     bool mouseButtonDown_ = false;
-    int mouseButton_ = -1;
-    int lastMouseCol_ = -1;
-    int lastMouseRow_ = -1;
+    int mouseButton_ = gvt::MouseButtonNone;
+
     std::string searchNeedle_;
-    int searchNextLine_ = 0;
-    int searchNextCol_ = 0;
     int backspaceMode_ = 0; // 0 = DEL (0x7F), 1 = BS (0x08)
     bool copyOnSelect_ = false;
     bool rightClickPaste_ = false;
@@ -122,105 +188,59 @@ struct Terminal::Impl {
     std::wstring imeComp_;
     wchar_t highSurrogate_ = 0;
 
-    // --- VT parser state ---
-    enum ParserState {
-        PS_Ground,
-        PS_Escape,
-        PS_EscSkip,
-        PS_Csi,
-        PS_Osc,
-        PS_OscEsc,
-        PS_Dcs,
-        PS_DcsEsc,
-    };
-    ParserState pstate_ = PS_Ground;
-    std::vector<int> params_;
-    int curParam_ = 0;
-    bool paramDigits_ = false;
-    bool paramSawSep_ = false;
-    char csiPrefix_ = 0;
-    std::string osc_;
-    uint32_t utf8Cp_ = 0;
-    int utf8Need_ = 0;
-    bool utf8Invalid_ = false;
-    uint32_t lastCh_ = 0;
-    uint8_t lastFlags_ = 0;
-    uint32_t lastFg_ = kDefFg, lastBg_ = kDefBg;
-    bool lastValid_ = false;
-
     Impl();
     ~Impl();
+
+    bool initGhostty();
+    void freeGhostty();
+    void applyGhosttyTheme();
+    void applyScrollbackLimit();
 
     bool createWindow(HWND parent, HWND notify, int sid);
     void destroyWindow();
     LRESULT handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
-    // Core / VT (terminal_vt.inc)
-    Row makeRow(int cols, uint32_t bg) const;
-    Cell blankCell(uint32_t bg) const;
-    std::vector<Row>& grid();
-    Row* combinedRow(int lineIdx);
-    void resetTerminal();
-    void resizeScreen(int newCols, int newRows);
-    void recalcSize();
     void feed(const std::string& data);
-    void processByte(unsigned char b);
-    void executeControl(uint32_t cp);
-    uint32_t decodeUtf8Byte(unsigned char b, bool& complete);
-    void groundCodepoint(uint32_t cp);
-    void writeChar(uint32_t cp);
-    void escapeFinal(unsigned char b);
-    void csiDispatch(unsigned char finalByte);
-    void oscFinish();
-    void sgrDispatch();
-    void setPrivateMode(int mode, bool on);
-    void handleEd(int mode);
-    void handleEl(int mode);
-    void eraseRowRange(Row& row, int start, int endExcl, uint32_t bg);
-    void eraseLines(int startLine, int endLine, uint32_t bg);
-    void scrollUp(int top, int bottom, int n);
-    void scrollDown(int top, int bottom, int n);
-    void linefeed();
-    void reverseIndex();
-    void saveCursor();
-    void restoreCursor();
-    void cursorHome();
-    void clampCursor();
-    void setAlt(bool on, bool saveRestore);
-    uint32_t xterm256Color(int n) const;
-    std::string csiReplyCursor() const;
+    void sniffOsc(const std::string& data);
+    void recalcSize();
+    void resetTerminal();
+    void clearScrollback();
+    void selectAll();
 
-    // Rendering / fonts (terminal_vt.inc)
+    // Rendering / fonts (terminal_render.inc)
+    bool ensureRenderTarget();
+    void discardRenderTarget();
     void loadFonts();
     void deleteFonts();
-    HBRUSH getBrush(uint32_t rgb);
-    void clearBrushes();
-    int familyFor(uint32_t cp);
     static int cpToWide(uint32_t cp, wchar_t* out);
-    void paint(HDC target, const RECT& rc);
-    void computeCellColors(int lineIdx, int col, const Cell& cell,
-                           uint32_t& fg, uint32_t& bg, bool& cursorHere) const;
-    bool cellSelected(int lineIdx, int col) const;
-    void normalizeSelection(int& l1, int& c1, int& l2, int& c2) const;
-    void drawComposition(HDC dc, const RECT& rc);
+    void drawComposition(const RECT& rc);
+    void paint(const RECT& rc);
 
-    // Window/UI helpers (this file)
+    // Helpers
     void invalidateAll();
     void updateScrollbar();
-    void scrollByOffset(int delta);
+    void jumpToBottom();
+    void scrollByDelta(int delta);
     void sendBytes(const std::string& bytes);
+    bool isMouseTracking() const;
+    bool isAlternateScreen() const;
+    bool isFocusEventEnabled() const;
+    bool hasSelection() const;
+    uint8_t kittyKeyboardFlags() const;
+    bool sendGhosttyKey(gvt::Key key, uint16_t mods, uint32_t unshiftedCp, const std::string& utf8, int action);
+    bool sendGhosttyMouse(int action, int button, int x, int y, bool anyPressed);
+    void updateSelectionGesture(int phase, int x, int y);
     bool isImeComposing();
     void updateImePos();
     void copySelectionToClipboard();
     void pasteFromClipboard();
     void showContextMenu(int screenX, int screenY);
-    void mouseToCell(int x, int y, int& lineIdx, int& col);
-    void mouseCellForReport(int x, int y, int& col, int& row);
-    std::string mouseReport(int code, int col, int row, bool release);
-    bool handleTerminalMouse(int button, bool down, HWND hwnd, LPARAM lParam);
     bool findText(const std::wstring& text, bool findNext);
-    bool cursorHereAt(int lineIdx, int col) const;
 
+    static void OnWritePty(intptr_t terminal, intptr_t userdata, const uint8_t* data, size_t len);
+    static void OnBell(intptr_t terminal, intptr_t userdata);
+    static uint8_t OnSizeQuery(intptr_t terminal, intptr_t userdata, gvt::SizeReport* out);
+    static uint8_t OnDeviceAttributes(intptr_t terminal, intptr_t userdata, gvt::DeviceAttributes* out);
     static LRESULT CALLBACK StaticWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 };
 
@@ -254,12 +274,7 @@ void Terminal::applyConfig(const AppConfig& cfg) {
     impl_->scrollbackMax_ = std::max(100, cfg.scrollback);
     impl_->copyOnSelect_ = cfg.copyOnSelect;
     impl_->rightClickPaste_ = cfg.rightClickPaste;
-    if ((int)impl_->scrollback_.size() > impl_->scrollbackMax_) {
-        impl_->scrollback_.erase(impl_->scrollback_.begin(),
-                                 impl_->scrollback_.begin() + (impl_->scrollback_.size() - impl_->scrollbackMax_));
-        impl_->hasSelection_ = false;
-    }
-    impl_->scrollOffset_ = std::min(impl_->scrollOffset_, (int)impl_->scrollback_.size());
+    impl_->applyScrollbackLimit();
     impl_->loadFonts();
     impl_->recalcSize();
     impl_->updateScrollbar();
@@ -272,19 +287,110 @@ int Terminal::rows() const { return impl_->rows_; }
 void Terminal::focusTerminal() { if (impl_->hwnd_) SetFocus(impl_->hwnd_); }
 void Terminal::copySelection() { impl_->copySelectionToClipboard(); }
 void Terminal::pasteClipboard() { impl_->pasteFromClipboard(); }
-void Terminal::selectAll() {
-    int total = (int)impl_->scrollback_.size() + impl_->rows_;
-    if (total <= 0) return;
-    impl_->hasSelection_ = true;
-    impl_->selAnchorLine_ = 0;
-    impl_->selAnchorCol_ = 0;
-    impl_->selEndLine_ = total - 1;
-    impl_->selEndCol_ = impl_->cols_ - 1;
-    impl_->invalidateAll();
-}
-void Terminal::clearScrollback() { impl_->scrollback_.clear(); impl_->scrollOffset_ = 0; impl_->hasSelection_ = false; impl_->updateScrollbar(); impl_->invalidateAll(); }
+void Terminal::selectAll() { impl_->selectAll(); }
+void Terminal::clearScrollback() { impl_->clearScrollback(); }
 void Terminal::resetTerminal() { impl_->resetTerminal(); }
 bool Terminal::findText(const std::wstring& text, bool findNext) { return impl_->findText(text, findNext); }
+
+// ===========================================================================
+// Ghostty VT lifecycle & callbacks
+// ===========================================================================
+void Terminal::Impl::OnWritePty(intptr_t, intptr_t userdata, const uint8_t* data, size_t len) {
+    auto* self = reinterpret_cast<Impl*>(userdata);
+    if (self && self->onSend_ && data && len > 0) {
+        self->onSend_(std::string(reinterpret_cast<const char*>(data), len));
+    }
+}
+
+void Terminal::Impl::OnBell(intptr_t, intptr_t) {
+    // Visual/silent bell to avoid disruptive system beeps.
+}
+
+uint8_t Terminal::Impl::OnSizeQuery(intptr_t, intptr_t userdata, gvt::SizeReport* out) {
+    auto* self = reinterpret_cast<Impl*>(userdata);
+    if (!self || !out) return 0;
+    out->rows = (uint16_t)std::max(1, self->rows_);
+    out->columns = (uint16_t)std::max(1, self->cols_);
+    out->cell_width = (uint32_t)std::max(1, self->cellW_);
+    out->cell_height = (uint32_t)std::max(1, self->cellH_);
+    return 1;
+}
+
+uint8_t Terminal::Impl::OnDeviceAttributes(intptr_t, intptr_t, gvt::DeviceAttributes* out) {
+    if (!out) return 0;
+    memset(out, 0, sizeof(*out));
+    out->conformance_level = 62; // VT220
+    out->features[0] = 22;       // ANSI color
+    out->feature_count = 1;
+    out->device_type = 1;
+    out->firmware_version = 10;
+    return 1;
+}
+
+bool Terminal::Impl::initGhostty() {
+    vt_ = &gvt::GetApi();
+    if (!vt_->loaded) return false;
+    if (vt_->terminal_new(0, &term_, (uint16_t)cols_, (uint16_t)rows_) != gvt::Success) return false;
+    vt_->render_state_new(0, &renderState_);
+    vt_->row_iterator_new(0, &rowIter_);
+    vt_->row_cells_new(0, &rowCells_);
+    vt_->key_encoder_new(0, &keyEnc_);
+    vt_->key_event_new(0, &keyEv_);
+    vt_->mouse_encoder_new(0, &mouseEnc_);
+    vt_->mouse_event_new(0, &mouseEv_);
+    vt_->selection_gesture_new(0, &selGesture_);
+    vt_->gesture_event_new(0, &gestPress_, gvt::GestureEventPress);
+    vt_->gesture_event_new(0, &gestDrag_, gvt::GestureEventDrag);
+    vt_->gesture_event_new(0, &gestRelease_, gvt::GestureEventRelease);
+
+    applyGhosttyTheme();
+    applyScrollbackLimit();
+
+    vt_->terminal_set(term_, gvt::TerminalOptUserdata, reinterpret_cast<const void*>(this));
+    vt_->terminal_set(term_, gvt::TerminalOptWritePty, reinterpret_cast<const void*>(&OnWritePty));
+    vt_->terminal_set(term_, gvt::TerminalOptBell, reinterpret_cast<const void*>(&OnBell));
+    vt_->terminal_set(term_, gvt::TerminalOptSize, reinterpret_cast<const void*>(&OnSizeQuery));
+    vt_->terminal_set(term_, gvt::TerminalOptDeviceAttributes, reinterpret_cast<const void*>(&OnDeviceAttributes));
+    return true;
+}
+
+void Terminal::Impl::freeGhostty() {
+    if (!vt_ || !vt_->loaded) return;
+    if (search_) { vt_->search_free(search_); search_ = 0; }
+    if (gestRelease_) { vt_->gesture_event_free(gestRelease_); gestRelease_ = 0; }
+    if (gestDrag_) { vt_->gesture_event_free(gestDrag_); gestDrag_ = 0; }
+    if (gestPress_) { vt_->gesture_event_free(gestPress_); gestPress_ = 0; }
+    if (selGesture_) { vt_->selection_gesture_free(selGesture_, term_); selGesture_ = 0; }
+    if (mouseEv_) { vt_->mouse_event_free(mouseEv_); mouseEv_ = 0; }
+    if (mouseEnc_) { vt_->mouse_encoder_free(mouseEnc_); mouseEnc_ = 0; }
+    if (keyEv_) { vt_->key_event_free(keyEv_); keyEv_ = 0; }
+    if (keyEnc_) { vt_->key_encoder_free(keyEnc_); keyEnc_ = 0; }
+    if (rowCells_) { vt_->row_cells_free(rowCells_); rowCells_ = 0; }
+    if (rowIter_) { vt_->row_iterator_free(rowIter_); rowIter_ = 0; }
+    if (renderState_) { vt_->render_state_free(renderState_); renderState_ = 0; }
+    if (term_) { vt_->terminal_free(term_); term_ = 0; }
+}
+
+void Terminal::Impl::applyGhosttyTheme() {
+    if (!term_ || !vt_) return;
+    gvt::Rgb fg = gvt::Rgb::fromU32(kDefFg);
+    gvt::Rgb bg = gvt::Rgb::fromU32(kDefBg);
+    gvt::Rgb cur = gvt::Rgb::fromU32(kDefFg);
+    vt_->terminal_set(term_, gvt::TerminalOptColorForeground, &fg);
+    vt_->terminal_set(term_, gvt::TerminalOptColorBackground, &bg);
+    vt_->terminal_set(term_, gvt::TerminalOptColorCursor, &cur);
+    gvt::Rgb palette[256];
+    vt_->color_palette_default(palette);
+    vt_->terminal_set(term_, gvt::TerminalOptColorPalette, palette);
+}
+
+void Terminal::Impl::applyScrollbackLimit() {
+    if (!term_ || !vt_) return;
+    size_t unlimited = ~size_t(0);
+    size_t lines = (size_t)std::max(100, scrollbackMax_);
+    vt_->terminal_set(term_, gvt::TerminalOptScrollbackMaxBytes, &unlimited);
+    vt_->terminal_set(term_, gvt::TerminalOptScrollbackMaxLines, &lines);
+}
 
 // ===========================================================================
 // Impl construction / window
@@ -292,8 +398,9 @@ bool Terminal::findText(const std::wstring& text, bool findNext) { return impl_-
 Terminal::Impl::Impl() {}
 
 Terminal::Impl::~Impl() {
+    freeGhostty();
+    discardRenderTarget();
     deleteFonts();
-    clearBrushes();
 }
 
 bool Terminal::Impl::createWindow(HWND parent, HWND notify, int sid) {
@@ -319,11 +426,14 @@ bool Terminal::Impl::createWindow(HWND parent, HWND notify, int sid) {
                             0, 0, 640, 400, parent, nullptr, g_hInst, this);
     if (!hwnd_) return false;
 
-    // Defaults before applyConfig
     cols_ = 80;
     rows_ = 24;
+    dpi_ = GetWindowDpiSafe(hwnd_);
     loadFonts();
-    resetTerminal();
+    if (!initGhostty()) {
+        MessageBoxW(hwnd_, L"Failed to load ghostty-vt.dll. Make sure ghostty-vt.dll is next to KubaTerm.exe.",
+                    L"KubaTerm", MB_OK | MB_ICONERROR);
+    }
     SetTimer(hwnd_, 1, 500, nullptr);
     ImmAssociateContextEx(hwnd_, nullptr, IACE_DEFAULT);
     return true;
@@ -332,11 +442,14 @@ bool Terminal::Impl::createWindow(HWND parent, HWND notify, int sid) {
 void Terminal::Impl::destroyWindow() {
     if (hwnd_) {
         KillTimer(hwnd_, 1);
+        KillTimer(hwnd_, 2);
+        renderTimerActive_ = false;
+        discardRenderTarget();
         DestroyWindow(hwnd_);
         hwnd_ = nullptr;
     }
+    freeGhostty();
     deleteFonts();
-    clearBrushes();
 }
 
 LRESULT CALLBACK Terminal::Impl::StaticWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -354,24 +467,303 @@ LRESULT CALLBACK Terminal::Impl::StaticWndProc(HWND hwnd, UINT msg, WPARAM wPara
 }
 
 // ===========================================================================
-// Helpers
+// Feed / Resize / Scroll / Title
 // ===========================================================================
+void Terminal::Impl::sniffOsc(const std::string& data) {
+    for (unsigned char b : data) {
+        if (oscState_ == 0) {
+            if (b == 0x1B) oscState_ = 1;
+        } else if (oscState_ == 1) {
+            if (b == ']') { oscState_ = 2; oscBuf_.clear(); }
+            else oscState_ = 0;
+        } else if (oscState_ == 2) {
+            if (b == 0x07) {
+                if ((oscBuf_.rfind("0;", 0) == 0 || oscBuf_.rfind("2;", 0) == 0) && onTitle_) {
+                    onTitle_(Utf8ToWide(oscBuf_.substr(2)));
+                }
+                oscBuf_.clear();
+                oscState_ = 0;
+            } else if (b == 0x1B) {
+                oscState_ = 3;
+            } else if (oscBuf_.size() < 512) {
+                oscBuf_.push_back((char)b);
+            }
+        } else if (oscState_ == 3) {
+            if (b == '\\') {
+                if ((oscBuf_.rfind("0;", 0) == 0 || oscBuf_.rfind("2;", 0) == 0) && onTitle_) {
+                    onTitle_(Utf8ToWide(oscBuf_.substr(2)));
+                }
+            }
+            oscBuf_.clear();
+            oscState_ = 0;
+        }
+    }
+}
+
+void Terminal::Impl::feed(const std::string& data) {
+    if (data.empty() || !term_ || !vt_) return;
+    sniffOsc(data);
+    vt_->terminal_vt_write(term_, reinterpret_cast<const uint8_t*>(data.data()), data.size());
+    scrollbarDirty_ = true;
+    if (hwnd_ && !renderTimerActive_) {
+        renderTimerActive_ = true;
+        SetTimer(hwnd_, 2, 16, nullptr);
+    }
+}
+
+void Terminal::Impl::recalcSize() {
+    if (!hwnd_) return;
+    RECT rc{};
+    GetClientRect(hwnd_, &rc);
+    if (rt_ && rc.right > 0 && rc.bottom > 0) {
+        rt_->Resize(D2D1::SizeU((UINT)(rc.right - rc.left), (UINT)(rc.bottom - rc.top)));
+    }
+    int w = std::max(1, (int)(rc.right - rc.left) - padX_ * 2);
+    int h = std::max(1, (int)(rc.bottom - rc.top) - padY_ * 2);
+    int nc = std::max(10, w / std::max(1, cellW_));
+    int nr = std::max(3, h / std::max(1, cellH_));
+    bool gridChanged = (nc != cols_ || nr != rows_);
+    cols_ = nc;
+    rows_ = nr;
+    if (term_ && vt_) {
+        vt_->terminal_resize(term_, (uint16_t)cols_, (uint16_t)rows_,
+                             (uint32_t)std::max(1, cellW_), (uint32_t)std::max(1, cellH_));
+    }
+    if (gridChanged && onResize_) onResize_(cols_, rows_);
+    updateScrollbar();
+    invalidateAll();
+}
+
+void Terminal::Impl::resetTerminal() {
+    if (!term_ || !vt_) return;
+    static const uint8_t ris[] = {0x1B, 'c'};
+    vt_->terminal_vt_write(term_, ris, sizeof(ris));
+    vt_->terminal_set(term_, gvt::TerminalOptSelection, nullptr);
+    updateScrollbar();
+    invalidateAll();
+}
+
+void Terminal::Impl::clearScrollback() {
+    if (!term_ || !vt_) return;
+    static const uint8_t seq[] = {0x1B, '[', '3', 'J'};
+    vt_->terminal_vt_write(term_, seq, sizeof(seq));
+    vt_->terminal_set(term_, gvt::TerminalOptSelection, nullptr);
+    jumpToBottom();
+    updateScrollbar();
+    invalidateAll();
+}
+
+void Terminal::Impl::selectAll() {
+    if (!term_ || !vt_) return;
+    gvt::Scrollbar bar{};
+    if (vt_->terminal_get(term_, gvt::TerminalDataScrollbar, &bar) != gvt::Success || bar.total == 0) return;
+    gvt::Point pStart{};
+    pStart.tag = gvt::PointTagScreen;
+    pStart.x = 0;
+    pStart.y = 0;
+    gvt::Point pEnd{};
+    pEnd.tag = gvt::PointTagScreen;
+    pEnd.x = (uint16_t)std::max(0, cols_ - 1);
+    pEnd.y = (uint32_t)(bar.total - 1);
+    gvt::Selection sel{};
+    if (vt_->terminal_grid_ref(term_, pStart, &sel.start) == gvt::Success &&
+        vt_->terminal_grid_ref(term_, pEnd, &sel.end) == gvt::Success) {
+        sel.rectangle = 0;
+        vt_->terminal_set(term_, gvt::TerminalOptSelection, &sel);
+        invalidateAll();
+    }
+}
+
 void Terminal::Impl::invalidateAll() {
-    dirty_ = false;
     if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void Terminal::Impl::updateScrollbar() {
+    if (!hwnd_ || !term_ || !vt_) return;
+    gvt::Scrollbar bar{};
+    if (vt_->terminal_get(term_, gvt::TerminalDataScrollbar, &bar) != gvt::Success) return;
+    int total = (int)std::min<uint64_t>(bar.total, (uint64_t)INT_MAX - 1);
+    int page = (int)std::max<uint64_t>(1, std::min<uint64_t>(bar.length, (uint64_t)INT_MAX));
+    int pos = (int)std::min<uint64_t>(bar.offset, (uint64_t)std::max(0, total - page));
+    SCROLLINFO si{};
+    si.cbSize = sizeof(si);
+    si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+    si.nMin = 0;
+    si.nMax = std::max(total - 1, page - 1);
+    si.nPage = (UINT)page;
+    si.nPos = pos;
+    SetScrollInfo(hwnd_, SB_VERT, &si, TRUE);
+}
+
+void Terminal::Impl::jumpToBottom() {
+    if (!term_ || !vt_) return;
+    gvt::ScrollViewport sv{};
+    sv.tag = gvt::ScrollViewportBottom;
+    vt_->terminal_scroll_viewport(term_, sv);
+}
+
+void Terminal::Impl::scrollByDelta(int delta) {
+    if (!term_ || !vt_) return;
+    gvt::ScrollViewport sv{};
+    sv.tag = gvt::ScrollViewportDelta;
+    sv.delta = (intptr_t)delta;
+    vt_->terminal_scroll_viewport(term_, sv);
+    updateScrollbar();
+    invalidateAll();
 }
 
 void Terminal::Impl::sendBytes(const std::string& bytes) {
     if (bytes.empty()) return;
-    if (scrollOffset_ != 0) {
-        scrollOffset_ = 0;
-        updateScrollbar();
-    }
+    jumpToBottom();
+    updateScrollbar();
     cursorOn_ = true;
     if (onSend_) onSend_(bytes);
-    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+    invalidateAll();
 }
 
+bool Terminal::Impl::isMouseTracking() const {
+    if (!term_ || !vt_) return false;
+    uint8_t tracking = 0;
+    return vt_->terminal_get(term_, gvt::TerminalDataMouseTracking, &tracking) == gvt::Success && tracking != 0;
+}
+
+bool Terminal::Impl::isAlternateScreen() const {
+    if (!term_ || !vt_) return false;
+    int screen = 0;
+    return vt_->terminal_get(term_, gvt::TerminalDataActiveScreen, &screen) == gvt::Success &&
+           screen == gvt::ScreenAlternate;
+}
+
+bool Terminal::Impl::isFocusEventEnabled() const {
+    if (!term_ || !vt_) return false;
+    gvt::ModeConfig mc{gvt::ModeFocusEvent, 0};
+    return vt_->terminal_get(term_, gvt::TerminalDataMode, &mc) == gvt::Success && mc.value != 0;
+}
+
+bool Terminal::Impl::hasSelection() const {
+    if (!term_ || !vt_) return false;
+    gvt::Selection sel{};
+    return vt_->terminal_get(term_, gvt::TerminalDataSelection, &sel) == gvt::Success;
+}
+
+uint8_t Terminal::Impl::kittyKeyboardFlags() const {
+    if (!term_ || !vt_) return 0;
+    uint8_t flags = 0;
+    if (vt_->terminal_get(term_, gvt::TerminalDataKittyKeyboardFlags, &flags) != gvt::Success) return 0;
+    return flags;
+}
+
+bool Terminal::Impl::sendGhosttyKey(gvt::Key key, uint16_t mods, uint32_t unshiftedCp,
+                                    const std::string& utf8, int action) {
+    if (!term_ || !vt_ || !keyEnc_ || !keyEv_) return false;
+    uint8_t buf[128];
+    size_t written = 0;
+    vt_->key_encoder_set_from_terminal(keyEnc_, term_);
+    vt_->key_event_set_action(keyEv_, action);
+    vt_->key_event_set_key(keyEv_, (int)key);
+    vt_->key_event_set_mods(keyEv_, mods);
+    vt_->key_event_set_unshifted_codepoint(keyEv_, unshiftedCp);
+    gvt::NativeString ns{
+        utf8.empty() ? nullptr : reinterpret_cast<const uint8_t*>(utf8.data()),
+        utf8.size()
+    };
+    vt_->key_event_set_utf8(keyEv_, ns);
+    int rc = vt_->key_encoder_encode(keyEnc_, keyEv_, buf, sizeof(buf), &written);
+    gvt::NativeString emptyNs{nullptr, 0};
+    vt_->key_event_set_utf8(keyEv_, emptyNs);
+    if (rc != gvt::Success || written == 0) return false;
+    if (action != gvt::KeyActionRelease) jumpToBottom();
+    if (onSend_) onSend_(std::string(reinterpret_cast<const char*>(buf), written));
+    cursorOn_ = true;
+    invalidateAll();
+    return true;
+}
+
+bool Terminal::Impl::sendGhosttyMouse(int action, int button, int x, int y, bool anyPressed) {
+    if (!term_ || !vt_ || !mouseEnc_ || !mouseEv_) return false;
+    RECT rc{};
+    GetClientRect(hwnd_, &rc);
+    gvt::MouseEncoderSize sz{};
+    sz.size = sizeof(sz);
+    sz.screen_width = (uint32_t)std::max(1L, rc.right - rc.left);
+    sz.screen_height = (uint32_t)std::max(1L, rc.bottom - rc.top);
+    sz.cell_width = (uint32_t)std::max(1, cellW_);
+    sz.cell_height = (uint32_t)std::max(1, cellH_);
+    sz.padding_left = (uint32_t)padX_;
+    sz.padding_top = (uint32_t)padY_;
+    sz.padding_right = (uint32_t)padX_;
+    sz.padding_bottom = (uint32_t)padY_;
+    uint8_t pressed = anyPressed ? 1 : 0;
+
+    vt_->mouse_encoder_set_from_terminal(mouseEnc_, term_);
+    vt_->mouse_encoder_set(mouseEnc_, gvt::MouseEncoderOptSize, &sz);
+    vt_->mouse_encoder_set(mouseEnc_, gvt::MouseEncoderOptAnyButtonPressed, &pressed);
+    vt_->mouse_event_set_action(mouseEv_, action);
+    if (button == gvt::MouseButtonNone) vt_->mouse_event_clear_button(mouseEv_);
+    else vt_->mouse_event_set_button(mouseEv_, button);
+    vt_->mouse_event_set_mods(mouseEv_, CurrentMods());
+    vt_->mouse_event_set_position(mouseEv_, gvt::MousePosition{(float)x, (float)y});
+
+    uint8_t buf[128];
+    size_t written = 0;
+    if (vt_->mouse_encoder_encode(mouseEnc_, mouseEv_, buf, sizeof(buf), &written) == gvt::Success && written > 0) {
+        if (onSend_) onSend_(std::string(reinterpret_cast<const char*>(buf), written));
+        return true;
+    }
+    return false;
+}
+
+void Terminal::Impl::updateSelectionGesture(int phase, int x, int y) {
+    if (!term_ || !vt_ || !selGesture_) return;
+    intptr_t ev = (phase == gvt::GestureEventPress) ? gestPress_
+                : (phase == gvt::GestureEventDrag)  ? gestDrag_
+                                                    : gestRelease_;
+    if (phase != gvt::GestureEventRelease) {
+        int col = std::max(0, std::min(cols_ - 1, (x - padX_) / std::max(1, cellW_)));
+        int row = std::max(0, std::min(rows_ - 1, (y - padY_) / std::max(1, cellH_)));
+        gvt::Point pt{};
+        pt.tag = gvt::PointTagViewport;
+        pt.x = (uint16_t)col;
+        pt.y = (uint32_t)row;
+        gvt::GridRef ref{};
+        if (vt_->terminal_grid_ref(term_, pt, &ref) != gvt::Success) return;
+        gvt::SurfacePosition pos{(double)x, (double)y};
+        vt_->gesture_event_set(ev, gvt::GestureOptRef, &ref);
+        vt_->gesture_event_set(ev, gvt::GestureOptPosition, &pos);
+    }
+    if (phase == gvt::GestureEventPress) {
+        double dist = 8.0;
+        uint64_t interval = 500000000ULL;
+        uint64_t nowNs = (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+                             std::chrono::steady_clock::now().time_since_epoch()).count();
+        vt_->gesture_event_set(ev, gvt::GestureOptRepeatDistance, &dist);
+        vt_->gesture_event_set(ev, gvt::GestureOptRepeatIntervalNs, &interval);
+        vt_->gesture_event_set(ev, gvt::GestureOptTimeNs, &nowNs);
+    }
+    if (phase == gvt::GestureEventDrag) {
+        RECT rc{};
+        GetClientRect(hwnd_, &rc);
+        gvt::GestureGeometry geo{};
+        geo.columns = (uint32_t)std::max(1, cols_);
+        geo.cell_width = (uint32_t)std::max(1, cellW_);
+        geo.padding_left = (uint32_t)padX_;
+        geo.screen_height = (uint32_t)std::max(1L, rc.bottom - rc.top);
+        vt_->gesture_event_set(ev, gvt::GestureOptGeometry, &geo);
+    }
+
+    gvt::Selection sel{};
+    int rc = vt_->selection_gesture_event(selGesture_, term_, ev, &sel);
+    if (rc == gvt::Success) {
+        vt_->terminal_set(term_, gvt::TerminalOptSelection, &sel);
+    } else if (phase == gvt::GestureEventPress) {
+        vt_->terminal_set(term_, gvt::TerminalOptSelection, nullptr);
+    }
+    invalidateAll();
+}
+
+// ===========================================================================
+// IME / Clipboard / Search / Context Menu
+// ===========================================================================
 bool Terminal::Impl::isImeComposing() {
     if (imeComposing_ || !imeComp_.empty()) return true;
     if (!hwnd_) return false;
@@ -386,232 +778,48 @@ void Terminal::Impl::updateImePos() {
     if (!hwnd_) return;
     HIMC h = ImmGetContext(hwnd_);
     if (!h) return;
-    int col = std::min(std::max(cx_, 0), std::max(0, cols_ - 1));
-    int row = std::min(std::max(cy_, 0), std::max(0, rows_ - 1));
-    // Keep composition near visible bottom if cursor is scrolled
-    int visRow = row;
-    if (scrollOffset_ == 0 && altActive_) visRow = row;
+    int col = std::min(std::max(curX_, 0), std::max(0, cols_ - 1));
+    int row = std::min(std::max(curY_, 0), std::max(0, rows_ - 1));
     COMPOSITIONFORM cf{};
     cf.dwStyle = CFS_POINT;
     cf.ptCurrentPos.x = padX_ + col * cellW_;
-    cf.ptCurrentPos.y = padY_ + visRow * cellH_;
+    cf.ptCurrentPos.y = padY_ + row * cellH_;
     ImmSetCompositionWindow(h, &cf);
     LOGFONTW lf = primaryLf_;
     ImmSetCompositionFontW(h, &lf);
     ImmReleaseContext(hwnd_, h);
 }
 
-void Terminal::Impl::updateScrollbar() {
-    if (!hwnd_) return;
-    int total = (int)scrollback_.size() + rows_;
-    int visibleTop = (int)scrollback_.size() - scrollOffset_;
-    if (visibleTop < 0) visibleTop = 0;
-    SCROLLINFO si{};
-    si.cbSize = sizeof(si);
-    si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
-    si.nMin = 0;
-    si.nMax = std::max(total - 1, rows_ - 1);
-    si.nPage = (UINT)std::max(1, rows_);
-    si.nPos = visibleTop;
-    SetScrollInfo(hwnd_, SB_VERT, &si, TRUE);
-}
-
-void Terminal::Impl::scrollByOffset(int delta) {
-    int maxOff = (int)scrollback_.size();
-    int no = std::min(maxOff, std::max(0, scrollOffset_ + delta));
-    if (no != scrollOffset_) {
-        scrollOffset_ = no;
-        updateScrollbar();
-        InvalidateRect(hwnd_, nullptr, FALSE);
-    }
-}
-
-// ===========================================================================
-// Mouse selection / clipboard / context menu
-// ===========================================================================
-void Terminal::Impl::mouseToCell(int x, int y, int& lineIdx, int& col) {
-    int visibleTop = (int)scrollback_.size() - scrollOffset_;
-    int row = (y - padY_) / std::max(1, cellH_);
-    if (row < 0) row = 0;
-    if (row >= rows_) row = rows_ - 1;
-    col = (x - padX_) / std::max(1, cellW_);
-    if (col < 0) col = 0;
-    if (col >= cols_) col = cols_ - 1;
-    lineIdx = visibleTop + row;
-    int total = (int)scrollback_.size() + rows_;
-    if (lineIdx < 0) lineIdx = 0;
-    if (lineIdx >= total) lineIdx = total - 1;
-}
-
-void Terminal::Impl::mouseCellForReport(int x, int y, int& col, int& row) {
-    col = (x - padX_) / std::max(1, cellW_);
-    row = (y - padY_) / std::max(1, cellH_);
-    col = std::min(cols_ - 1, std::max(0, col));
-    row = std::min(rows_ - 1, std::max(0, row));
-    ++col;
-    ++row;
-}
-
-std::string Terminal::Impl::mouseReport(int code, int col, int row, bool release) {
-    bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-    bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
-    bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-    int mods = (shift ? 4 : 0) | (alt ? 8 : 0) | (ctrl ? 16 : 0);
-    if (mouseSgr_) {
-        int c = code + mods;
-        return std::string("\x1b[<") + std::to_string(c) + ";" + std::to_string(col) + ";" +
-               std::to_string(row) + (release ? "m" : "M");
-    }
-    int cb = release ? (3 + mods) : (code + mods);
-    int x = std::min(col, 223);
-    int y = std::min(row, 223);
-    if (cb > 223) cb = 223;
-    std::string out = "\x1b[M";
-    out.push_back((char)(32 + cb));
-    out.push_back((char)(32 + x));
-    out.push_back((char)(32 + y));
-    return out;
-}
-
-bool Terminal::Impl::handleTerminalMouse(int button, bool down, HWND hwnd, LPARAM lParam) {
-    if (mouseMode_ <= 0) return false;
-    if (GetKeyState(VK_SHIFT) & 0x8000) return false;
-    int col, row;
-    mouseCellForReport(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), col, row);
-    if (down) {
-        mouseButtonDown_ = true;
-        mouseButton_ = button;
-        sendBytes(mouseReport(button, col, row, false));
-        SetCapture(hwnd);
-    } else {
-        if (!mouseButtonDown_ || mouseButton_ != button) return false;
-        sendBytes(mouseReport(button, col, row, true));
-        mouseButtonDown_ = false;
-        mouseButton_ = -1;
-        if (GetCapture() == hwnd) ReleaseCapture();
-    }
-    lastMouseCol_ = col;
-    lastMouseRow_ = row;
-    return true;
-}
-
-bool Terminal::Impl::findText(const std::wstring& text, bool findNext) {
-    std::string needle = ToLowerA(WideToUtf8(text));
-    if (needle.empty()) return false;
-    int sb = (int)scrollback_.size();
-    int total = sb + rows_;
-    if (!findNext || searchNeedle_ != needle) {
-        searchNeedle_ = needle;
-        int visibleTop = sb - scrollOffset_;
-        if (visibleTop < 0) visibleTop = 0;
-        if (visibleTop >= total) visibleTop = 0;
-        searchNextLine_ = visibleTop;
-        searchNextCol_ = 0;
-    }
-    auto tryLine = [&](int line, int minCol, int& outCol, int& outEndCol) -> bool {
-        Row* row = combinedRow(line);
-        if (!row) return false;
-        std::string hay;
-        std::vector<int> colMap;
-        Cell blank = blankCell(kDefBg);
-        for (int c = 0; c < cols_; ++c) {
-            const Cell& cell = (c < (int)row->cells.size()) ? row->cells[(size_t)c] : blank;
-            if (cell.width == 0 || cell.ch == 0) continue;
-            std::string bytes;
-            if (cell.ch == ' ' && cell.comb == 0) bytes = " ";
-            else {
-                AppendUtf8(bytes, cell.ch);
-                if (cell.comb) AppendUtf8(bytes, cell.comb);
-            }
-            hay += bytes;
-            for (size_t k = 0; k < bytes.size(); ++k) colMap.push_back(c);
-        }
-        std::string lower = ToLowerA(hay);
-        size_t pos = 0;
-        while (true) {
-            size_t found = lower.find(needle, pos);
-            if (found == std::string::npos) break;
-            if ((int)found < (int)colMap.size()) {
-                int sc = colMap[found];
-                if (sc >= minCol) {
-                    size_t lastByte = found + needle.size() - 1;
-                    if (lastByte >= colMap.size()) lastByte = colMap.size() - 1;
-                    outCol = sc;
-                    outEndCol = colMap[lastByte];
-                    return true;
-                }
-            }
-            pos = found + 1;
-        }
-        return false;
-    };
-    auto scan = [&](int firstLine, int lastLine, int firstMinCol) -> bool {
-        for (int line = firstLine; line <= lastLine; ++line) {
-            int sc = 0, ec = 0;
-            int minCol = (line == firstLine) ? firstMinCol : 0;
-            if (tryLine(line, minCol, sc, ec)) {
-                hasSelection_ = true;
-                selAnchorLine_ = line;
-                selAnchorCol_ = sc;
-                selEndLine_ = line;
-                selEndCol_ = ec;
-                searchNextLine_ = line;
-                searchNextCol_ = ec + 1;
-                if (searchNextCol_ >= cols_) {
-                    searchNextLine_ = line + 1;
-                    searchNextCol_ = 0;
-                }
-                if (line < sb) {
-                    int targetTop = std::max(0, line - rows_ / 2);
-                    scrollOffset_ = std::min(sb, sb - targetTop);
-                } else {
-                    scrollOffset_ = 0;
-                }
-                updateScrollbar();
-                invalidateAll();
-                return true;
-            }
-        }
-        return false;
-    };
-    int startLine = std::max(0, std::min(searchNextLine_, total - 1));
-    int startCol = std::max(0, searchNextCol_);
-    if (scan(startLine, total - 1, startCol)) return true;
-    if (startLine > 0 && scan(0, startLine - 1, 0)) return true;
-    return false;
-}
-
 void Terminal::Impl::copySelectionToClipboard() {
-    if (!hasSelection_) return;
-    int l1, c1, l2, c2;
-    normalizeSelection(l1, c1, l2, c2);
+    if (!term_ || !vt_) return;
+    gvt::Selection sel{};
+    if (vt_->terminal_get(term_, gvt::TerminalDataSelection, &sel) != gvt::Success) return;
+    intptr_t fmt = 0;
+    if (vt_->formatter_terminal_new(0, &fmt, term_) != gvt::Success || !fmt) return;
+    int emit = gvt::FormatterFormatPlain;
+    uint8_t yes = 1;
+    vt_->formatter_set(fmt, gvt::FormatterOptEmit, &emit);
+    vt_->formatter_set(fmt, gvt::FormatterOptUnwrap, &yes);
+    vt_->formatter_set(fmt, gvt::FormatterOptTrim, &yes);
+    vt_->formatter_set(fmt, gvt::FormatterOptSelection, &sel);
+    uint8_t* out = nullptr;
+    size_t len = 0;
     std::string utf8;
-    for (int line = l1; line <= l2; ++line) {
-        Row* row = combinedRow(line);
-        if (!row) continue;
-        int a = (line == l1) ? c1 : 0;
-        int b = (line == l2) ? c2 : cols_ - 1;
-        if (a < 0) a = 0;
-        if (b >= cols_) b = cols_ - 1;
-        std::string lineText;
-        for (int c = a; c <= b && c < (int)row->cells.size(); ++c) {
-            const Cell& cell = row->cells[c];
-            if (cell.width == 0) continue;
-            if (cell.ch == 0) continue;
-            if (cell.ch == ' ' && cell.comb == 0) {
-                lineText.push_back(' ');
-            } else {
-                AppendUtf8(lineText, cell.ch);
-                if (cell.comb) AppendUtf8(lineText, cell.comb);
-            }
-        }
-        while (!lineText.empty() && lineText.back() == ' ') lineText.pop_back();
-        utf8 += lineText;
-        if (line != l2) utf8 += "\r\n";
+    if (vt_->formatter_format_alloc(fmt, 0, &out, &len) == gvt::Success && out) {
+        utf8.assign(reinterpret_cast<const char*>(out), len);
+        vt_->free_mem(0, out, len);
     }
-    while (utf8.size() >= 2 && utf8[utf8.size() - 1] == '\n' && utf8[utf8.size() - 2] == '\r')
-        utf8.resize(utf8.size() - 2);
-    std::wstring wide = Utf8ToWide(utf8);
+    vt_->formatter_free(fmt);
+    if (utf8.empty()) return;
+
+    // Normalize LF -> CRLF for Windows clipboard
+    std::string crlf;
+    crlf.reserve(utf8.size() + 32);
+    for (size_t i = 0; i < utf8.size(); ++i) {
+        if (utf8[i] == '\n' && (i == 0 || utf8[i - 1] != '\r')) crlf += "\r\n";
+        else crlf.push_back(utf8[i]);
+    }
+    std::wstring wide = Utf8ToWide(crlf);
     if (wide.empty()) return;
     if (OpenClipboard(hwnd_)) {
         EmptyClipboard();
@@ -632,7 +840,7 @@ void Terminal::Impl::copySelectionToClipboard() {
 }
 
 void Terminal::Impl::pasteFromClipboard() {
-    if (!hwnd_) return;
+    if (!hwnd_ || !term_ || !vt_) return;
     std::wstring text;
     if (OpenClipboard(hwnd_)) {
         HANDLE h = GetClipboardData(CF_UNICODETEXT);
@@ -646,31 +854,50 @@ void Terminal::Impl::pasteFromClipboard() {
         CloseClipboard();
     }
     if (text.empty()) return;
-    // Normalize newlines to CR for terminal paste
-    std::wstring norm;
-    norm.reserve(text.size());
-    for (size_t i = 0; i < text.size(); ++i) {
-        wchar_t c = text[i];
-        if (c == L'\r') {
-            if (i + 1 < text.size() && text[i + 1] == L'\n') ++i;
-            norm.push_back(L'\r');
-        } else if (c == L'\n') {
-            norm.push_back(L'\r');
-        } else {
-            norm.push_back(c);
-        }
+    std::string utf8 = WideToUtf8(text);
+    gvt::ModeConfig mc{gvt::ModeBracketedPaste, 0};
+    vt_->terminal_get(term_, gvt::TerminalDataMode, &mc);
+    std::vector<uint8_t> encoded(utf8.size() * 2 + 64);
+    size_t written = 0;
+    if (vt_->paste_encode(reinterpret_cast<const uint8_t*>(utf8.data()), utf8.size(),
+                          mc.value != 0 ? 1 : 0, encoded.data(), encoded.size(), &written) == gvt::Success &&
+        written > 0) {
+        sendBytes(std::string(reinterpret_cast<const char*>(encoded.data()), written));
     }
-    std::string bytes = WideToUtf8(norm);
-    if (bracketedPaste_) {
-        bytes = "\x1b[200~" + bytes + "\x1b[201~";
+}
+
+bool Terminal::Impl::findText(const std::wstring& text, bool findNext) {
+    if (!term_ || !vt_) return false;
+    std::string needle = WideToUtf8(text);
+    if (!search_) {
+        if (vt_->search_new(0, &search_, term_) != gvt::Success) return false;
     }
-    sendBytes(bytes);
+    if (needle.empty()) {
+        vt_->search_set(search_, gvt::SearchOptNeedle, nullptr);
+        vt_->terminal_set(term_, gvt::TerminalOptSelection, nullptr);
+        searchNeedle_.clear();
+        invalidateAll();
+        return false;
+    }
+    if (!findNext || searchNeedle_ != needle) {
+        searchNeedle_ = needle;
+        gvt::NativeString ns{reinterpret_cast<const uint8_t*>(needle.data()), needle.size()};
+        vt_->search_set(search_, gvt::SearchOptNeedle, &ns);
+    }
+    vt_->search_run(search_);
+    gvt::Selection match{};
+    bool ok = (vt_->search_select_next(search_) == gvt::Success &&
+               vt_->search_get(search_, gvt::SearchDataSelectedMatch, &match) == gvt::Success);
+    vt_->terminal_set(term_, gvt::TerminalOptSelection, ok ? &match : nullptr);
+    updateScrollbar();
+    invalidateAll();
+    return ok;
 }
 
 void Terminal::Impl::showContextMenu(int screenX, int screenY) {
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
-    AppendMenuW(menu, MF_STRING | (hasSelection_ ? MF_ENABLED : MF_GRAYED), 1001, L"Copy\tCtrl+Shift+C");
+    AppendMenuW(menu, MF_STRING | (hasSelection() ? MF_ENABLED : MF_GRAYED), 1001, L"Copy\tCtrl+Shift+C");
     AppendMenuW(menu, MF_STRING, 1002, L"Paste\tCtrl+Shift+V");
     AppendMenuW(menu, MF_STRING, 1003, L"Select All");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -680,21 +907,8 @@ void Terminal::Impl::showContextMenu(int screenX, int screenY) {
     DestroyMenu(menu);
     if (cmd == 1001) copySelectionToClipboard();
     else if (cmd == 1002) pasteFromClipboard();
-    else if (cmd == 1003) {
-        int total = (int)scrollback_.size() + rows_;
-        if (total > 0) {
-            hasSelection_ = true;
-            selAnchorLine_ = 0; selAnchorCol_ = 0;
-            selEndLine_ = total - 1; selEndCol_ = cols_ - 1;
-            InvalidateRect(hwnd_, nullptr, FALSE);
-        }
-    } else if (cmd == 1004) {
-        scrollback_.clear();
-        scrollOffset_ = 0;
-        hasSelection_ = false;
-        updateScrollbar();
-        InvalidateRect(hwnd_, nullptr, FALSE);
-    }
+    else if (cmd == 1003) selectAll();
+    else if (cmd == 1004) clearScrollback();
 }
 
 // ===========================================================================
@@ -706,21 +920,30 @@ LRESULT Terminal::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             recalcSize();
             return 0;
         }
+        case WM_DPICHANGED: {
+            UINT newDpi = HIWORD(wParam);
+            if (newDpi >= 96 && newDpi != dpi_) {
+                dpi_ = newDpi;
+                loadFonts();
+                recalcSize();
+            }
+            return 0;
+        }
         case WM_ERASEBKGND:
             return 1;
         case WM_PAINT: {
             PAINTSTRUCT ps;
-            HDC dc = BeginPaint(hwnd, &ps);
+            BeginPaint(hwnd, &ps);
             RECT rc;
             GetClientRect(hwnd, &rc);
-            if (dc && rc.right > 0 && rc.bottom > 0) paint(dc, rc);
+            if (rc.right > 0 && rc.bottom > 0) paint(rc);
             EndPaint(hwnd, &ps);
             return 0;
         }
         case WM_SETFOCUS: {
             focused_ = true;
             cursorOn_ = true;
-            if (mouseFocus_) sendBytes("\x1b[I");
+            if (isFocusEventEnabled()) sendBytes("\x1b[I");
             InvalidateRect(hwnd, nullptr, FALSE);
             updateImePos();
             return 0;
@@ -730,10 +953,10 @@ LRESULT Terminal::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             imeComposing_ = false;
             imeComp_.clear();
             mouseButtonDown_ = false;
-            mouseButton_ = -1;
+            mouseButton_ = gvt::MouseButtonNone;
             selecting_ = false;
             if (GetCapture() == hwnd) ReleaseCapture();
-            if (mouseFocus_) sendBytes("\x1b[O");
+            if (isFocusEventEnabled()) sendBytes("\x1b[O");
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
@@ -741,177 +964,184 @@ LRESULT Terminal::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             return DLGC_WANTALLKEYS | DLGC_WANTCHARS | DLGC_WANTARROWS | DLGC_WANTTAB;
         case WM_TIMER: {
             if (wParam == 1) {
-                if (cursorBlink_) cursorOn_ = !cursorOn_;
+                if (curBlink_) cursorOn_ = !cursorOn_;
                 if (focused_ && hwnd_) InvalidateRect(hwnd, nullptr, FALSE);
+            } else if (wParam == 2) {
+                KillTimer(hwnd, 2);
+                renderTimerActive_ = false;
+                if (scrollbarDirty_) {
+                    scrollbarDirty_ = false;
+                    updateScrollbar();
+                }
+                updateImePos();
+                InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
         }
         case WM_VSCROLL: {
+            if (!term_ || !vt_) return 0;
             SCROLLINFO si{};
             si.cbSize = sizeof(si);
             si.fMask = SIF_ALL;
             GetScrollInfo(hwnd, SB_VERT, &si);
-            int oldOff = scrollOffset_;
+            gvt::ScrollViewport sv{};
             switch (LOWORD(wParam)) {
-                case SB_LINEUP: scrollOffset_ += 1; break;
-                case SB_LINEDOWN: scrollOffset_ -= 1; break;
-                case SB_PAGEUP: scrollOffset_ += rows_; break;
-                case SB_PAGEDOWN: scrollOffset_ -= rows_; break;
-                case SB_TOP: scrollOffset_ = (int)scrollback_.size(); break;
-                case SB_BOTTOM: scrollOffset_ = 0; break;
+                case SB_LINEUP: scrollByDelta(-1); return 0;
+                case SB_LINEDOWN: scrollByDelta(1); return 0;
+                case SB_PAGEUP: scrollByDelta(-std::max(1, rows_)); return 0;
+                case SB_PAGEDOWN: scrollByDelta(std::max(1, rows_)); return 0;
+                case SB_TOP: sv.tag = gvt::ScrollViewportRow; sv.delta = 0; break;
+                case SB_BOTTOM: sv.tag = gvt::ScrollViewportBottom; break;
                 case SB_THUMBTRACK:
-                case SB_THUMBPOSITION: {
-                    int topLine = si.nTrackPos;
-                    scrollOffset_ = (int)scrollback_.size() - topLine;
+                case SB_THUMBPOSITION:
+                    sv.tag = gvt::ScrollViewportRow;
+                    sv.delta = (intptr_t)std::max(0, si.nTrackPos);
                     break;
-                }
+                default: return 0;
             }
-            scrollOffset_ = std::min((int)scrollback_.size(), std::max(0, scrollOffset_));
-            if (scrollOffset_ != oldOff) {
-                updateScrollbar();
-                InvalidateRect(hwnd, nullptr, FALSE);
-            }
+            vt_->terminal_scroll_viewport(term_, sv);
+            updateScrollbar();
+            invalidateAll();
             return 0;
         }
         case WM_MOUSEWHEEL: {
             int delta = GET_WHEEL_DELTA_WPARAM(wParam);
-            if (mouseMode_ > 0 && !(GetKeyState(VK_SHIFT) & 0x8000)) {
-                POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-                ScreenToClient(hwnd, &pt);
-                int col, row;
-                mouseCellForReport(pt.x, pt.y, col, row);
-                sendBytes(mouseReport(delta > 0 ? 64 : 65, col, row, false));
+            if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+                if (notify_ && delta != 0) {
+                    PostMessageW(notify_, WM_COMMAND,
+                                 MAKEWPARAM(delta > 0 ? IDM_VIEW_FONT_INC : IDM_VIEW_FONT_DEC, 0), 0);
+                }
                 return 0;
             }
             int steps = delta / WHEEL_DELTA;
             if (steps == 0) steps = delta > 0 ? 1 : -1;
-            scrollByOffset(steps * 3);
-            return 0;
-        }
-        case WM_MOUSEHWHEEL: {
-            int delta = GET_WHEEL_DELTA_WPARAM(wParam);
-            if (mouseMode_ > 0 && !(GetKeyState(VK_SHIFT) & 0x8000) && delta != 0) {
+            int count = std::max(1, std::abs(steps));
+            bool shiftHeld = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+
+            if (isMouseTracking() && !shiftHeld) {
                 POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
                 ScreenToClient(hwnd, &pt);
-                int col, row;
-                mouseCellForReport(pt.x, pt.y, col, row);
-                sendBytes(mouseReport(delta > 0 ? 67 : 66, col, row, false));
+                int btn = (delta > 0) ? gvt::MouseButtonWheelUp : gvt::MouseButtonWheelDown;
+                for (int i = 0; i < count; ++i) {
+                    sendGhosttyMouse(gvt::MouseActionPress, btn, pt.x, pt.y, mouseButtonDown_);
+                }
+                return 0;
             }
+            if (isAlternateScreen() && !shiftHeld) {
+                // Alternate-screen scroll emulation (vim/less/man without mouse=a): send Up/Down arrows
+                gvt::Key arrow = (delta > 0) ? gvt::KeyArrowUp : gvt::KeyArrowDown;
+                int lines = count * 3;
+                for (int i = 0; i < lines; ++i) {
+                    sendGhosttyKey(arrow, 0, 0, "", gvt::KeyActionPress);
+                }
+                return 0;
+            }
+            scrollByDelta(-steps * 3);
             return 0;
         }
         case WM_LBUTTONDOWN: {
             SetFocus(hwnd);
-            if (handleTerminalMouse(0, true, hwnd, lParam)) return 0;
-            int lineIdx, col;
-            mouseToCell(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), lineIdx, col);
-            if (GetKeyState(VK_SHIFT) & 0x8000) {
-                if (!hasSelection_) {
-                    selAnchorLine_ = lineIdx;
-                    selAnchorCol_ = col;
-                }
-                selEndLine_ = lineIdx;
-                selEndCol_ = col;
-                hasSelection_ = true;
-            } else {
-                selAnchorLine_ = selEndLine_ = lineIdx;
-                selAnchorCol_ = selEndCol_ = col;
-                hasSelection_ = false;
+            int x = GET_X_LPARAM(lParam), y = GET_Y_LPARAM(lParam);
+            if (isMouseTracking() && !(GetKeyState(VK_SHIFT) & 0x8000)) {
+                mouseButtonDown_ = true;
+                mouseButton_ = gvt::MouseButtonLeft;
+                sendGhosttyMouse(gvt::MouseActionPress, gvt::MouseButtonLeft, x, y, true);
+                SetCapture(hwnd);
+                return 0;
             }
             selecting_ = true;
             SetCapture(hwnd);
-            InvalidateRect(hwnd, nullptr, FALSE);
+            updateSelectionGesture(gvt::GestureEventPress, x, y);
+            return 0;
+        }
+        case WM_LBUTTONDBLCLK: {
+            SetFocus(hwnd);
+            int x = GET_X_LPARAM(lParam), y = GET_Y_LPARAM(lParam);
+            if (isMouseTracking() && !(GetKeyState(VK_SHIFT) & 0x8000)) {
+                mouseButtonDown_ = true;
+                mouseButton_ = gvt::MouseButtonLeft;
+                sendGhosttyMouse(gvt::MouseActionPress, gvt::MouseButtonLeft, x, y, true);
+                SetCapture(hwnd);
+                return 0;
+            }
+            selecting_ = true;
+            SetCapture(hwnd);
+            updateSelectionGesture(gvt::GestureEventPress, x, y);
             return 0;
         }
         case WM_RBUTTONDOWN: {
             SetFocus(hwnd);
-            if (handleTerminalMouse(2, true, hwnd, lParam)) return 0;
+            int x = GET_X_LPARAM(lParam), y = GET_Y_LPARAM(lParam);
+            if (isMouseTracking() && !(GetKeyState(VK_SHIFT) & 0x8000)) {
+                mouseButtonDown_ = true;
+                mouseButton_ = gvt::MouseButtonRight;
+                sendGhosttyMouse(gvt::MouseActionPress, gvt::MouseButtonRight, x, y, true);
+                SetCapture(hwnd);
+            }
             return 0;
         }
         case WM_MBUTTONDOWN: {
             SetFocus(hwnd);
-            if (handleTerminalMouse(1, true, hwnd, lParam)) return 0;
+            int x = GET_X_LPARAM(lParam), y = GET_Y_LPARAM(lParam);
+            if (isMouseTracking() && !(GetKeyState(VK_SHIFT) & 0x8000)) {
+                mouseButtonDown_ = true;
+                mouseButton_ = gvt::MouseButtonMiddle;
+                sendGhosttyMouse(gvt::MouseActionPress, gvt::MouseButtonMiddle, x, y, true);
+                SetCapture(hwnd);
+            }
             return 0;
         }
         case WM_MOUSEMOVE: {
-            if (mouseMode_ > 0 && !(GetKeyState(VK_SHIFT) & 0x8000)) {
-                int col, row;
-                mouseCellForReport(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), col, row);
-                bool report = false;
-                int code = 0;
-                if (mouseButtonDown_ && mouseMode_ >= 2) {
-                    report = true;
-                    code = 32 + mouseButton_;
-                } else if (mouseMode_ == 3) {
-                    report = true;
-                    code = mouseButtonDown_ ? (32 + mouseButton_) : 35;
-                }
-                if (report && (col != lastMouseCol_ || row != lastMouseRow_)) {
-                    lastMouseCol_ = col;
-                    lastMouseRow_ = row;
-                    sendBytes(mouseReport(code, col, row, false));
-                }
+            int x = GET_X_LPARAM(lParam), y = GET_Y_LPARAM(lParam);
+            if (isMouseTracking() && !(GetKeyState(VK_SHIFT) & 0x8000)) {
+                sendGhosttyMouse(gvt::MouseActionMotion, mouseButton_, x, y, mouseButtonDown_);
                 return 0;
             }
             if (selecting_) {
-                int lineIdx, col;
-                mouseToCell(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), lineIdx, col);
-                selEndLine_ = lineIdx;
-                selEndCol_ = col;
-                if (selEndLine_ != selAnchorLine_ || selEndCol_ != selAnchorCol_)
-                    hasSelection_ = true;
-                InvalidateRect(hwnd, nullptr, FALSE);
+                updateSelectionGesture(gvt::GestureEventDrag, x, y);
             }
             return 0;
         }
         case WM_LBUTTONUP: {
-            if (handleTerminalMouse(0, false, hwnd, lParam)) return 0;
+            int x = GET_X_LPARAM(lParam), y = GET_Y_LPARAM(lParam);
+            if (mouseButtonDown_ && mouseButton_ == gvt::MouseButtonLeft) {
+                sendGhosttyMouse(gvt::MouseActionRelease, gvt::MouseButtonLeft, x, y, false);
+                mouseButtonDown_ = false;
+                mouseButton_ = gvt::MouseButtonNone;
+                if (GetCapture() == hwnd) ReleaseCapture();
+                return 0;
+            }
             if (selecting_) {
                 selecting_ = false;
                 if (GetCapture() == hwnd) ReleaseCapture();
-                if (copyOnSelect_ && hasSelection_) copySelectionToClipboard();
+                updateSelectionGesture(gvt::GestureEventRelease, x, y);
+                if (copyOnSelect_ && hasSelection()) copySelectionToClipboard();
             }
             return 0;
         }
         case WM_MBUTTONUP: {
-            if (handleTerminalMouse(1, false, hwnd, lParam)) return 0;
-            return 0;
-        }
-        case WM_LBUTTONDBLCLK: {
-            if (mouseMode_ > 0 && !(GetKeyState(VK_SHIFT) & 0x8000)) {
-                handleTerminalMouse(0, true, hwnd, lParam);
-                return 0;
-            }
-            int lineIdx, col;
-            mouseToCell(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), lineIdx, col);
-            Row* row = combinedRow(lineIdx);
-            if (row) {
-                int total = (int)scrollback_.size() + rows_;
-                int l = lineIdx, c = col;
-                // expand to word boundaries
-                auto isWordCell = [&](int idx) {
-                    if (idx < 0 || idx >= (int)row->cells.size()) return false;
-                    uint32_t ch = row->cells[idx].ch;
-                    if (ch == 0 || ch == ' ') return false;
-                    return true;
-                };
-                while (c > 0 && isWordCell(c - 1)) --c;
-                int e = col;
-                while (e + 1 < cols_ && isWordCell(e + 1)) ++e;
-                hasSelection_ = true;
-                selAnchorLine_ = selEndLine_ = l;
-                selAnchorCol_ = c;
-                selEndCol_ = e;
-                (void)total;
-                InvalidateRect(hwnd, nullptr, FALSE);
+            int x = GET_X_LPARAM(lParam), y = GET_Y_LPARAM(lParam);
+            if (mouseButtonDown_ && mouseButton_ == gvt::MouseButtonMiddle) {
+                sendGhosttyMouse(gvt::MouseActionRelease, gvt::MouseButtonMiddle, x, y, false);
+                mouseButtonDown_ = false;
+                mouseButton_ = gvt::MouseButtonNone;
+                if (GetCapture() == hwnd) ReleaseCapture();
             }
             return 0;
         }
         case WM_RBUTTONUP: {
-            if (handleTerminalMouse(2, false, hwnd, lParam)) return 0;
+            int x = GET_X_LPARAM(lParam), y = GET_Y_LPARAM(lParam);
+            if (mouseButtonDown_ && mouseButton_ == gvt::MouseButtonRight) {
+                sendGhosttyMouse(gvt::MouseActionRelease, gvt::MouseButtonRight, x, y, false);
+                mouseButtonDown_ = false;
+                mouseButton_ = gvt::MouseButtonNone;
+                if (GetCapture() == hwnd) ReleaseCapture();
+                return 0;
+            }
             if (rightClickPaste_) {
                 pasteFromClipboard();
             } else {
-                POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+                POINT pt{x, y};
                 ClientToScreen(hwnd, &pt);
                 showContextMenu(pt.x, pt.y);
             }
@@ -926,16 +1156,16 @@ LRESULT Terminal::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         }
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN: {
-            if (wParam == VK_PROCESSKEY) return 0;
-            // During IME composition all keys (including Backspace/Enter/Esc)
-            // belong to the IME. This is the core fix for Chinese input backspace.
-            if (isImeComposing()) return 0;
+            // Let Windows / IME process VK_PROCESSKEY and any key during active composition.
+            if (wParam == VK_PROCESSKEY || isImeComposing()) {
+                return DefWindowProcW(hwnd, msg, wParam, lParam);
+            }
 
-            bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-            bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
-            bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            uint16_t mods = CurrentMods();
+            bool ctrl = (mods & gvt::ModControl) != 0;
+            bool alt = (mods & gvt::ModAlt) != 0;
+            bool shift = (mods & gvt::ModShift) != 0;
 
-            // Ctrl+Shift / Ctrl+Insert copy & paste combos
             if (ctrl && shift && (wParam == 'C' || wParam == 'c')) { copySelectionToClipboard(); return 0; }
             if (ctrl && shift && (wParam == 'V' || wParam == 'v')) { pasteFromClipboard(); return 0; }
             if (ctrl && wParam == VK_INSERT) { copySelectionToClipboard(); return 0; }
@@ -943,122 +1173,72 @@ LRESULT Terminal::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             if (msg == WM_SYSKEYDOWN && wParam == VK_F4) {
                 return DefWindowProcW(hwnd, msg, wParam, lParam);
             }
-
-            int mod = 1 + (shift ? 1 : 0) + (alt ? 2 : 0) + (ctrl ? 4 : 0);
-            auto arrowSeq = [&](char finalCh) -> std::string {
-                if (mod == 1) {
-                    std::string s = cursorKeyApp_ ? "\x1bO" : "\x1b[";
-                    s.push_back(finalCh);
-                    return s;
-                }
-                return std::string("\x1b[1;") + std::to_string(mod) + finalCh;
-            };
-            auto tildeSeq = [&](int code) -> std::string {
-                if (mod == 1) return "\x1b[" + std::to_string(code) + "~";
-                return "\x1b[" + std::to_string(code) + ";" + std::to_string(mod) + "~";
-            };
-
-            switch (wParam) {
-                case VK_BACK:
-                    if (ctrl) sendBytes("\x08");
-                    else sendBytes(backspaceMode_ == 1 ? "\x08" : "\x7f");
-                    return 0;
-                case VK_RETURN:
-                    sendBytes("\r");
-                    return 0;
-                case VK_TAB:
-                    sendBytes(shift ? "\x1b[Z" : "\t");
-                    return 0;
-                case VK_ESCAPE:
-                    sendBytes("\x1b");
-                    return 0;
-                case VK_UP: sendBytes(arrowSeq('A')); return 0;
-                case VK_DOWN: sendBytes(arrowSeq('B')); return 0;
-                case VK_RIGHT: sendBytes(arrowSeq('C')); return 0;
-                case VK_LEFT: sendBytes(arrowSeq('D')); return 0;
-                case VK_HOME:
-                    if (mod == 1) sendBytes(cursorKeyApp_ ? "\x1bOH" : "\x1b[H");
-                    else sendBytes("\x1b[1;" + std::to_string(mod) + "H");
-                    return 0;
-                case VK_END:
-                    if (mod == 1) sendBytes(cursorKeyApp_ ? "\x1bOF" : "\x1b[F");
-                    else sendBytes("\x1b[1;" + std::to_string(mod) + "F");
-                    return 0;
-                case VK_INSERT:
-                    sendBytes(tildeSeq(2));
-                    return 0;
-                case VK_DELETE:
-                    sendBytes(tildeSeq(3));
-                    return 0;
-                case VK_PRIOR:
-                    sendBytes(tildeSeq(5));
-                    return 0;
-                case VK_NEXT:
-                    sendBytes(tildeSeq(6));
-                    return 0;
-                case VK_F1: sendBytes(mod == 1 ? "\x1bOP" : "\x1b[1;" + std::to_string(mod) + "P"); return 0;
-                case VK_F2: sendBytes(mod == 1 ? "\x1bOQ" : "\x1b[1;" + std::to_string(mod) + "Q"); return 0;
-                case VK_F3: sendBytes(mod == 1 ? "\x1bOR" : "\x1b[1;" + std::to_string(mod) + "R"); return 0;
-                case VK_F4: sendBytes(mod == 1 ? "\x1bOS" : "\x1b[1;" + std::to_string(mod) + "S"); return 0;
-                case VK_F5: sendBytes(tildeSeq(15)); return 0;
-                case VK_F6: sendBytes(tildeSeq(17)); return 0;
-                case VK_F7: sendBytes(tildeSeq(18)); return 0;
-                case VK_F8: sendBytes(tildeSeq(19)); return 0;
-                case VK_F9: sendBytes(tildeSeq(20)); return 0;
-                case VK_F10: sendBytes(tildeSeq(21)); return 0;
-                case VK_F11: sendBytes(tildeSeq(23)); return 0;
-                case VK_F12: sendBytes(tildeSeq(24)); return 0;
-                case VK_APPS: {
-                    POINT pt;
-                    GetCursorPos(&pt);
-                    showContextMenu(pt.x, pt.y);
-                    return 0;
-                }
-                default:
-                    break;
+            if (wParam == VK_APPS) {
+                POINT pt;
+                GetCursorPos(&pt);
+                showContextMenu(pt.x, pt.y);
+                return 0;
             }
 
-            // Ctrl+letter / punctuation control codes (do not steal AltGr characters)
-            if (ctrl && !alt) {
-                if (wParam >= 'A' && wParam <= 'Z') {
-                    char c = (char)(wParam - 'A' + 1);
-                    sendBytes(std::string(1, c));
-                    return 0;
-                }
-                if (wParam == VK_SPACE) { sendBytes(std::string(1, '\0')); return 0; }
-                if (wParam == '[') { sendBytes("\x1b"); return 0; }
-                if (wParam == '\\') { sendBytes(std::string(1, '\x1c')); return 0; }
-                if (wParam == ']') { sendBytes(std::string(1, '\x1d')); return 0; }
-                if (wParam == '^') { sendBytes(std::string(1, '\x1e')); return 0; }
-                if (wParam == '_') { sendBytes(std::string(1, '\x1f')); return 0; }
+            uint8_t kittyFlags = kittyKeyboardFlags();
+            // Respect user's Backspace mode (DEL vs BS) when Kitty keyboard protocol is off.
+            if (wParam == VK_BACK && kittyFlags == 0 && !alt) {
+                if (ctrl) sendBytes("\x08");
+                else sendBytes(backspaceMode_ == 1 ? "\x08" : "\x7f");
+                return 0;
             }
 
-            // Printable characters are delivered via WM_CHAR / WM_IME_COMPOSITION.
+            gvt::Key gkey = MapVkToGhosttyKey(wParam);
+            bool isSpecial = (wParam == VK_BACK || wParam == VK_RETURN || wParam == VK_TAB ||
+                              wParam == VK_ESCAPE || wParam == VK_UP || wParam == VK_DOWN ||
+                              wParam == VK_LEFT || wParam == VK_RIGHT || wParam == VK_HOME ||
+                              wParam == VK_END || wParam == VK_INSERT || wParam == VK_DELETE ||
+                              wParam == VK_PRIOR || wParam == VK_NEXT ||
+                              (wParam >= VK_F1 && wParam <= VK_F12));
+            bool isCtrlCombo = (ctrl && !alt && gkey != gvt::KeyUnidentified);
+            bool isAltCombo = (alt && !ctrl && gkey != gvt::KeyUnidentified);
+
+            if (isSpecial || isCtrlCombo || isAltCombo) {
+                int action = ((lParam & (1 << 30)) != 0) ? gvt::KeyActionRepeat : gvt::KeyActionPress;
+                if (sendGhosttyKey(gkey, mods, UnshiftedCodepointForVk(wParam), "", action)) {
+                    return 0;
+                }
+            }
+            return 0;
+        }
+        case WM_KEYUP:
+        case WM_SYSKEYUP: {
+            if (wParam == VK_PROCESSKEY || isImeComposing()) {
+                return DefWindowProcW(hwnd, msg, wParam, lParam);
+            }
+            if ((kittyKeyboardFlags() & 2) != 0) {
+                gvt::Key gkey = MapVkToGhosttyKey(wParam);
+                if (gkey != gvt::KeyUnidentified) {
+                    sendGhosttyKey(gkey, CurrentMods(), UnshiftedCodepointForVk(wParam), "", gvt::KeyActionRelease);
+                }
+            }
             return 0;
         }
         case WM_CHAR: {
             if (imeComposing_) return 0;
             wchar_t c = (wchar_t)wParam;
-            if (c < 0x20 || c == 0x7F) return 0; // handled on WM_KEYDOWN
+            if (c < 0x20 || c == 0x7F) return 0;
             if (c >= 0xD800 && c <= 0xDBFF) {
                 highSurrogate_ = c;
                 return 0;
             }
+            std::string utf8;
             if (c >= 0xDC00 && c <= 0xDFFF) {
-                if (highSurrogate_) {
-                    uint32_t cp = 0x10000u + (((uint32_t)(highSurrogate_ - 0xD800)) << 10) +
-                                  (uint32_t)(c - 0xDC00);
-                    highSurrogate_ = 0;
-                    std::string b;
-                    AppendUtf8(b, cp);
-                    sendBytes(b);
-                }
-                return 0;
+                if (!highSurrogate_) return 0;
+                uint32_t cp = 0x10000u + (((uint32_t)(highSurrogate_ - 0xD800)) << 10) +
+                              (uint32_t)(c - 0xDC00);
+                highSurrogate_ = 0;
+                AppendUtf8(utf8, cp);
+            } else {
+                highSurrogate_ = 0;
+                AppendUtf8(utf8, (uint32_t)c);
             }
-            highSurrogate_ = 0;
-            std::string b;
-            AppendUtf8(b, (uint32_t)c);
-            sendBytes(b);
+            sendBytes(utf8);
             return 0;
         }
         case WM_UNICHAR: {
@@ -1117,11 +1297,8 @@ LRESULT Terminal::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             return DefWindowProcW(hwnd, msg, wParam, lParam);
         }
         case WM_IME_CHAR:
-            // Result string is handled through WM_IME_COMPOSITION/GCS_RESULTSTR.
             return 0;
         case WM_IME_SETCONTEXT: {
-            // We draw the composition string ourselves; hide the default
-            // composition window while keeping candidate windows enabled.
             lParam &= ~ISC_SHOWUICOMPOSITIONWINDOW;
             return DefWindowProcW(hwnd, msg, wParam, lParam);
         }
@@ -1137,4 +1314,4 @@ LRESULT Terminal::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-#include "terminal_vt.inc"
+#include "terminal_render.inc"

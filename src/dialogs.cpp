@@ -84,22 +84,22 @@ static bool ReadSessionFields(HWND dlg, SessionConfig& s, bool validate) {
     s.showSftp = IsDlgButtonChecked(dlg, IDC_SHOWSFTP) == BST_CHECKED;
     if (validate) {
         if (s.host.empty()) {
-            MessageBoxW(dlg, L"Please enter a host name or IP address.", L"GobaXterm", MB_OK | MB_ICONWARNING);
+            MessageBoxW(dlg, L"Please enter a host name or IP address.", L"KubaTerm", MB_OK | MB_ICONWARNING);
             SetFocus(GetDlgItem(dlg, IDC_HOST));
             return false;
         }
         if (s.username.empty()) {
-            MessageBoxW(dlg, L"Please enter a username.", L"GobaXterm", MB_OK | MB_ICONWARNING);
+            MessageBoxW(dlg, L"Please enter a username.", L"KubaTerm", MB_OK | MB_ICONWARNING);
             SetFocus(GetDlgItem(dlg, IDC_USER));
             return false;
         }
         if (authSel == 1 && s.keyfile.empty()) {
-            MessageBoxW(dlg, L"Please choose a private key file.", L"GobaXterm", MB_OK | MB_ICONWARNING);
+            MessageBoxW(dlg, L"Please choose a private key file.", L"KubaTerm", MB_OK | MB_ICONWARNING);
             SetFocus(GetDlgItem(dlg, IDC_KEYFILE));
             return false;
         }
         if (authSel == 2 && s.username.empty()) {
-            MessageBoxW(dlg, L"Please enter a username.", L"GobaXterm", MB_OK | MB_ICONWARNING);
+            MessageBoxW(dlg, L"Please enter a username.", L"KubaTerm", MB_OK | MB_ICONWARNING);
             SetFocus(GetDlgItem(dlg, IDC_USER));
             return false;
         }
@@ -205,7 +205,7 @@ static INT_PTR CALLBACK SessionsDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARA
                 if (sel >= 0 && sel < (int)ctx->items.size()) {
                     std::wstring nm = ctx->items[(size_t)sel].name;
                     if (MessageBoxW(dlg, (L"Delete saved session \"" + nm + L"\"?").c_str(),
-                                    L"GobaXterm", MB_YESNO | MB_ICONQUESTION) == IDYES) {
+                                    L"KubaTerm", MB_YESNO | MB_ICONQUESTION) == IDYES) {
                         ctx->items.erase(ctx->items.begin() + sel);
                         ctx->cfg->sessions = ctx->items;
                         ctx->cfg->save();

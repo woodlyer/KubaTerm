@@ -1,4 +1,7 @@
 # Build intermediates
+build/
+bin/*.ini
+bin/*.log
 *.obj
 *.res
 *.pdb
