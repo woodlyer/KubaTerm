@@ -1,0 +1,14 @@
+# Build intermediates
+*.obj
+*.res
+*.pdb
+*.ilk
+*.exp
+*.log
+
+# Local test binaries
+tests/*.exe
+
+# Temporary files
+*.tmp
+*.bak

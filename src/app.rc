@@ -1,0 +1,135 @@
+#include <winresrc.h>
+#include "resource.h"
+
+IDI_APPICON ICON "app.ico"
+1 24 "app.manifest"
+
+IDR_MAINMENU MENU
+BEGIN
+    POPUP "&Session"
+    BEGIN
+        MENUITEM "&New Session...\tCtrl+Shift+N", IDM_SESSION_NEW
+        MENUITEM "Session &Manager...\tCtrl+M", IDM_SESSION_MANAGER
+        MENUITEM SEPARATOR
+        POPUP "Saved Sessions"
+        BEGIN
+            MENUITEM "(saved sessions)", IDM_SESSION_MANAGER
+        END
+        MENUITEM SEPARATOR
+        MENUITEM "&Disconnect", IDM_SESSION_DISCONNECT
+        MENUITEM "&Close Tab\tCtrl+Shift+W", IDM_SESSION_CLOSE
+        MENUITEM SEPARATOR
+        MENUITEM "E&xit", IDM_SESSION_EXIT
+    END
+    POPUP "&Edit"
+    BEGIN
+        MENUITEM "&Copy\tCtrl+Shift+C", IDM_EDIT_COPY
+        MENUITEM "&Paste\tCtrl+Shift+V", IDM_EDIT_PASTE
+        MENUITEM "Select &All", IDM_EDIT_SELECTALL
+        MENUITEM "&Clear Scrollback", IDM_EDIT_CLEAR
+    END
+    POPUP "&View"
+    BEGIN
+        MENUITEM "Show &SFTP Panel\tF9", IDM_VIEW_SFTP
+        MENUITEM SEPARATOR
+        MENUITEM "Font &Bigger\tCtrl+Plus", IDM_VIEW_FONT_INC
+        MENUITEM "Font &Smaller\tCtrl+Minus", IDM_VIEW_FONT_DEC
+    END
+    POPUP "&Tools"
+    BEGIN
+        MENUITEM "&Settings...", IDM_TOOLS_SETTINGS
+    END
+    POPUP "&Help"
+    BEGIN
+        MENUITEM "&About GobaXterm", IDM_HELP_ABOUT
+    END
+END
+
+IDR_ACCEL ACCELERATORS
+BEGIN
+    "N", IDM_SESSION_NEW, VIRTKEY, CONTROL, SHIFT
+    "W", IDM_SESSION_CLOSE, VIRTKEY, CONTROL, SHIFT
+    "C", IDM_EDIT_COPY, VIRTKEY, CONTROL, SHIFT
+    "V", IDM_EDIT_PASTE, VIRTKEY, CONTROL, SHIFT
+    VK_F9, IDM_VIEW_SFTP, VIRTKEY
+    VK_OEM_PLUS, IDM_VIEW_FONT_INC, VIRTKEY, CONTROL
+    VK_OEM_MINUS, IDM_VIEW_FONT_DEC, VIRTKEY, CONTROL
+END
+
+IDD_SESSIONS DIALOGEX 0, 0, 430, 302
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "GobaXterm - Sessions"
+FONT 9, "MS Shell Dlg"
+BEGIN
+    LISTBOX IDC_SESSION_LIST, 8, 10, 122, 236, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON "New", IDC_NEW, 8, 252, 38, 14
+    PUSHBUTTON "Delete", IDC_DELETE, 50, 252, 40, 14
+    PUSHBUTTON "Save", IDC_SAVE, 94, 252, 36, 14
+    GROUPBOX "Connection", -1, 138, 6, 284, 284
+    LTEXT "Name:", -1, 148, 21, 38, 10
+    EDITTEXT IDC_NAME, 190, 19, 220, 14, ES_AUTOHSCROLL
+    LTEXT "Host:", -1, 148, 42, 38, 10
+    EDITTEXT IDC_HOST, 190, 40, 156, 14, ES_AUTOHSCROLL
+    LTEXT "Port:", -1, 352, 42, 24, 10
+    EDITTEXT IDC_PORT, 378, 40, 32, 14, ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT "Username:", -1, 148, 63, 44, 10
+    EDITTEXT IDC_USER, 190, 61, 220, 14, ES_AUTOHSCROLL
+    LTEXT "Auth:", -1, 148, 84, 38, 10
+    COMBOBOX IDC_AUTH, 190, 82, 120, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT "Password:", -1, 148, 105, 44, 10
+    EDITTEXT IDC_PASSWORD, 190, 103, 220, 14, ES_PASSWORD | ES_AUTOHSCROLL
+    LTEXT "Private key:", -1, 148, 126, 48, 10
+    EDITTEXT IDC_KEYFILE, 190, 124, 176, 14, ES_AUTOHSCROLL
+    PUSHBUTTON "Browse...", IDC_BROWSEKEY, 370, 124, 40, 14
+    LTEXT "Key passphrase:", -1, 148, 147, 58, 10
+    EDITTEXT IDC_PASSPHRASE, 190, 145, 220, 14, ES_PASSWORD | ES_AUTOHSCROLL
+    LTEXT "Backspace sends:", -1, 148, 168, 62, 10
+    COMBOBOX IDC_BACKSPACE, 216, 166, 160, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    AUTOCHECKBOX "Show SFTP panel after connect", IDC_SHOWSFTP, 148, 190, 180, 12
+    LTEXT "Chinese IME is fully supported: while the IME composition is active, Backspace, Enter and Esc are consumed by the IME and are never sent to the remote shell.", -1, 148, 212, 258, 36
+    DEFPUSHBUTTON "Connect", IDOK, 294, 278, 52, 14
+    PUSHBUTTON "Cancel", IDCANCEL, 352, 278, 52, 14
+END
+
+IDD_SETTINGS DIALOGEX 0, 0, 262, 194
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "GobaXterm - Settings"
+FONT 9, "MS Shell Dlg"
+BEGIN
+    LTEXT "Font name:", -1, 12, 15, 52, 10
+    EDITTEXT IDC_SET_FONT, 78, 13, 170, 14, ES_AUTOHSCROLL
+    LTEXT "Font height (px):", -1, 12, 37, 62, 10
+    EDITTEXT IDC_SET_FONTSIZE, 78, 35, 44, 14, ES_NUMBER
+    LTEXT "Scrollback lines:", -1, 12, 59, 62, 10
+    EDITTEXT IDC_SET_SCROLLBACK, 78, 57, 64, 14, ES_NUMBER
+    LTEXT "Default backspace:", -1, 12, 81, 64, 10
+    COMBOBOX IDC_SET_BACKSPACE, 94, 79, 154, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    AUTOCHECKBOX "Show SFTP panel automatically after connect", IDC_SET_AUTOSFTP, 12, 102, 236, 12
+    AUTOCHECKBOX "Copy selection on mouse release", IDC_SET_COPYONSELECT, 12, 120, 236, 12
+    AUTOCHECKBOX "Right click pastes clipboard", IDC_SET_RIGHTCLICK, 12, 138, 236, 12
+    AUTOCHECKBOX "Confirm before closing connected sessions", IDC_SET_CONFIRMCLOSE, 12, 156, 236, 12
+    DEFPUSHBUTTON "OK", IDOK, 144, 174, 50, 14
+    PUSHBUTTON "Cancel", IDCANCEL, 200, 174, 50, 14
+END
+
+IDD_ABOUT DIALOGEX 0, 0, 250, 132
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "About GobaXterm"
+FONT 9, "MS Shell Dlg"
+BEGIN
+    LTEXT "GobaXterm 1.0", -1, 14, 12, 220, 12
+    LTEXT "A lightweight SSH terminal + SFTP client for Windows, written in C++ with libssh2.", -1, 14, 30, 222, 24
+    LTEXT "Features: tabbed xterm-256color terminal, UTF-8 / CJK wide characters, full IMM32 Chinese IME composition support, SFTP file browser, upload/download, host key verification, saved sessions.", -1, 14, 56, 222, 44
+    DEFPUSHBUTTON "OK", IDOK, 100, 108, 50, 14
+END
+
+IDD_INPUTBOX DIALOGEX 0, 0, 230, 92
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "GobaXterm"
+FONT 9, "MS Shell Dlg"
+BEGIN
+    LTEXT "", IDC_INPUT_PROMPT, 10, 10, 210, 18
+    EDITTEXT IDC_INPUT_EDIT, 10, 32, 210, 14, ES_AUTOHSCROLL
+    DEFPUSHBUTTON "OK", IDOK, 108, 62, 50, 14
+    PUSHBUTTON "Cancel", IDCANCEL, 164, 62, 50, 14
+END
