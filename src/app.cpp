@@ -497,6 +497,11 @@ void App::Impl::Layout() {
         ShowWindow(s->term->hwnd(), (i == activeIdx_) ? SW_SHOW : SW_HIDE);
     }
     if (showSidebar && sidebarTab_ == 1) UpdateSftpPanelForActive();
+    if (sessions_.empty()) {
+        // The start screen is painted by the main window (no terminal child to cover
+        // uncovered areas), so repaint it fully when the side pane is toggled/resized.
+        InvalidateRect(hwnd_, nullptr, TRUE);
+    }
     UpdateWindowTitle();
     UpdateStatusBar();
     UpdateTabBar();
