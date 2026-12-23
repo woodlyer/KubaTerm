@@ -1097,8 +1097,14 @@ void SftpPanel::Impl::openSelected() {
     }
     auto sel = selectedEntries();
     if (sel.empty()) return;
-    if (sel[0].isDir) navigate(RemoteJoin(path_, sel[0].name));
-    else downloadEntry(sel[0]);
+    if (sel[0].isDir) {
+        navigate(RemoteJoin(path_, sel[0].name));
+    } else if (owner_ && owner_->onOpenRemoteInternal) {
+        std::string remote = RemoteJoin(path_, sel[0].name);
+        owner_->onOpenRemoteInternal(remote, Utf8ToWide(sel[0].name));
+    } else {
+        downloadEntry(sel[0]);
+    }
 }
 
 void SftpPanel::Impl::doMkdir() {
