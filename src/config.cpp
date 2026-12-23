@@ -135,6 +135,9 @@ void AppConfig::load() {
             else if (key == "Language") language = atoi(val.c_str());
             else if (key == "AutoLogSessions") autoLogSessions = atoi(val.c_str()) != 0;
             else if (key == "LogFolder") logFolder = DecodeVal(val);
+            else if (key == "LogMaxMB") logMaxMB = atoi(val.c_str());
+            else if (key == "ConfirmMultiLinePaste") confirmMultiLinePaste = atoi(val.c_str()) != 0;
+            else if (key == "ExternalEditor") externalEditor = DecodeVal(val);
             else if (key == "ConfigVersion") configVersion = atoi(val.c_str());
         } else if (section == "KnownHosts") {
             size_t dot = key.find('.');
@@ -180,6 +183,8 @@ void AppConfig::load() {
         rightClickPaste = true;
         configVersion = 2;
     }
+    if (logMaxMB < 1) logMaxMB = 1;
+    if (logMaxMB > 1024) logMaxMB = 1024;
 
     sessions.clear();
     for (auto& kvp : tempSessions) {
@@ -202,6 +207,7 @@ void AppConfig::load() {
         sc.showSftp = get("showsftp") != L"0";
         sc.useAgent = get("useagent") == L"1";
         sc.logSession = get("logsession") == L"1";
+        sc.saveSecrets = get("savesecrets") != L"0";
         sc.proxyType = atoi(WideToUtf8(get("proxytype")).c_str());
         if (sc.proxyType < 0 || sc.proxyType > 2) sc.proxyType = 0;
         sc.proxyHost = get("proxyhost");
@@ -243,6 +249,9 @@ void AppConfig::save() {
     addLine(L"Language=" + std::to_wstring(language));
     addLine(L"AutoLogSessions=" + std::wstring(autoLogSessions ? L"1" : L"0"));
     addLine(L"LogFolder=" + Utf8ToWide(EncodeVal(logFolder)));
+    addLine(L"LogMaxMB=" + std::to_wstring(logMaxMB));
+    addLine(L"ConfirmMultiLinePaste=" + std::wstring(confirmMultiLinePaste ? L"1" : L"0"));
+    addLine(L"ExternalEditor=" + Utf8ToWide(EncodeVal(externalEditor)));
     addLine(L"ConfigVersion=" + std::to_wstring(configVersion));
 
     addLine(L"");
@@ -263,26 +272,27 @@ void AppConfig::save() {
         addLine(L"host=" + Utf8ToWide(EncodeVal(s.host)));
         addLine(L"port=" + std::to_wstring(s.port));
         addLine(L"user=" + Utf8ToWide(EncodeVal(s.username)));
-        addLine(L"password=" + Utf8ToWide(EncodeVal(EncryptPassword(s.password))));
+        addLine(L"password=" + Utf8ToWide(EncodeVal(s.saveSecrets ? EncryptPassword(s.password) : L"")));
         addLine(L"keyfile=" + Utf8ToWide(EncodeVal(s.keyfile)));
-        addLine(L"passphrase=" + Utf8ToWide(EncodeVal(EncryptPassword(s.passphrase))));
+        addLine(L"passphrase=" + Utf8ToWide(EncodeVal(s.saveSecrets ? EncryptPassword(s.passphrase) : L"")));
         addLine(L"backspace=" + std::to_wstring(s.backspace));
         addLine(L"showsftp=" + std::wstring(s.showSftp ? L"1" : L"0"));
         addLine(L"useagent=" + std::wstring(s.useAgent ? L"1" : L"0"));
         addLine(L"logsession=" + std::wstring(s.logSession ? L"1" : L"0"));
+        addLine(L"savesecrets=" + std::wstring(s.saveSecrets ? L"1" : L"0"));
         addLine(L"proxytype=" + std::to_wstring(s.proxyType));
         addLine(L"proxyhost=" + Utf8ToWide(EncodeVal(s.proxyHost)));
         addLine(L"proxyport=" + std::to_wstring(s.proxyPort));
         addLine(L"proxyuser=" + Utf8ToWide(EncodeVal(s.proxyUser)));
-        addLine(L"proxypass=" + Utf8ToWide(EncodeVal(EncryptPassword(s.proxyPass))));
+        addLine(L"proxypass=" + Utf8ToWide(EncodeVal(s.saveSecrets ? EncryptPassword(s.proxyPass) : L"")));
         addLine(L"usejump=" + std::wstring(s.useJump ? L"1" : L"0"));
         addLine(L"jumphost=" + Utf8ToWide(EncodeVal(s.jumpHost)));
         addLine(L"jumpport=" + std::to_wstring(s.jumpPort));
         addLine(L"jumpuser=" + Utf8ToWide(EncodeVal(s.jumpUser)));
         addLine(L"jumpauth=" + std::to_wstring(s.jumpAuth));
-        addLine(L"jumppass=" + Utf8ToWide(EncodeVal(EncryptPassword(s.jumpPassword))));
+        addLine(L"jumppass=" + Utf8ToWide(EncodeVal(s.saveSecrets ? EncryptPassword(s.jumpPassword) : L"")));
         addLine(L"jumpkeyfile=" + Utf8ToWide(EncodeVal(s.jumpKeyfile)));
-        addLine(L"jumppassphrase=" + Utf8ToWide(EncodeVal(EncryptPassword(s.jumpPassphrase))));
+        addLine(L"jumppassphrase=" + Utf8ToWide(EncodeVal(s.saveSecrets ? EncryptPassword(s.jumpPassphrase) : L"")));
         ++idx;
     }
 

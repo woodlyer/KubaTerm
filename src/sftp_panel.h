@@ -25,6 +25,7 @@ public:
     void setTransfers(const std::vector<SftpTransferView>& items);
     void setLocalPaneVisible(bool visible);
     void refreshLocalization();
+    void setPaused(bool paused);
 
     // Bound to the active session by the main window
     std::function<void(const std::string& path)> onNavigate;
@@ -39,6 +40,9 @@ public:
     std::function<void(const std::string& remote, const std::wstring& name)> onEditRemote;
     std::function<void(int jobId)> onRetryTransfer;
     std::function<void()> onClearDoneTransfers;
+    std::function<void()> onPauseToggle;
+    std::function<void(const std::string& path, uint32_t perms)> onSetPermissions;
+    std::function<void(const std::vector<std::string>& remotes)> onCopyFilesToClipboard;
 
 private:
     struct Impl;

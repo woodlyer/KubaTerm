@@ -32,7 +32,8 @@ static void CenterDialog(HWND dlg) {
 static const int kPageBasic[] = {
     IDC_STATIC_NAME, IDC_NAME, IDC_STATIC_HOST, IDC_HOST, IDC_STATIC_PORT, IDC_PORT,
     IDC_STATIC_USER, IDC_USER, IDC_STATIC_AUTH, IDC_AUTH, IDC_STATIC_PASSWORD, IDC_PASSWORD,
-    IDC_STATIC_KEY, IDC_KEYFILE, IDC_BROWSEKEY, IDC_STATIC_PASS, IDC_PASSPHRASE, IDC_BASIC_HINT
+    IDC_STATIC_KEY, IDC_KEYFILE, IDC_BROWSEKEY, IDC_STATIC_PASS, IDC_PASSPHRASE,
+    IDC_SAVESECRETS, IDC_BASIC_HINT
 };
 static const int kPageNetwork[] = {
     IDC_GROUP_JUMP, IDC_JUMP_EN, IDC_STATIC_JHOST, IDC_JUMP_HOST, IDC_STATIC_JPORT, IDC_JUMP_PORT,
@@ -107,6 +108,7 @@ static void LocalizeDialogTexts(HWND dlg) {
         {L"Proxy (to jump host, or directly to target when no jump host)", L"代理（用于连接跳板机；无跳板时直连目标）"},
         {L"Show SFTP panel after connect", L"连接后显示 SFTP 面板"},
         {L"Log terminal output to file", L"将终端输出记录到日志文件"},
+        {L"Save password / passphrase in config (DPAPI encrypted)", L"在配置中保存密码/口令（DPAPI 加密）"},
         {L"Chinese IME is fully supported: while the IME composition is active, Backspace, Enter and Esc are consumed by the IME and are never sent to the remote shell.",
          L"完整支持中文输入法：IME 组合输入期间，退格、回车和 Esc 由输入法处理，不会发送到远程 shell。"},
         {L"Tip: Configure SSH jump host and SOCKS5/HTTP proxy on the Network tab. They apply automatically to both the terminal and SFTP connections.",
@@ -116,6 +118,12 @@ static void LocalizeDialogTexts(HWND dlg) {
         {L"Color theme:", L"配色主题:"}, {L"Language:", L"界面语言:"},
         {L"Log terminal output by default", L"默认记录终端输出日志"},
         {L"Log folder:", L"日志目录:"},
+        {L"Max log size (MB):", L"日志大小上限（MB）:"},
+        {L"External editor:", L"外部编辑器:"},
+        {L"Confirm before pasting multiple lines", L"粘贴多行内容前确认"},
+        {L"Right click pastes clipboard (Shift+right click opens menu)", L"右键粘贴剪贴板（Shift+右键打开菜单）"},
+        {L"Trusted SSH host keys (SHA256 fingerprints):", L"受信任的 SSH 主机密钥（SHA256 指纹）："},
+        {L"Delete selected", L"删除选中项"}, {L"Copy fingerprint", L"复制指纹"}, {L"Close", L"关闭"},
         {L"Show SFTP panel automatically after connect", L"连接后自动显示 SFTP 面板"},
         {L"Show local file pane in SFTP browser", L"SFTP 浏览器显示本地文件面板"},
         {L"Copy selection on mouse release", L"鼠标松开时自动复制选区"},
@@ -165,6 +173,7 @@ static void FillSessionFields(HWND dlg, SessionsCtx* ctx, const SessionConfig& s
     SendDlgItemMessageW(dlg, IDC_BACKSPACE, CB_SETCURSEL, s.backspace ? 1 : 0, 0);
     CheckDlgButton(dlg, IDC_SHOWSFTP, s.showSftp ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(dlg, IDC_LOGSESSION, s.logSession ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(dlg, IDC_SAVESECRETS, s.saveSecrets ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(dlg, IDC_JUMP_EN, s.useJump ? BST_CHECKED : BST_UNCHECKED);
     DlgSetText(dlg, IDC_JUMP_HOST, s.jumpHost);
     DlgSetText(dlg, IDC_JUMP_PORT, std::to_wstring(s.jumpPort > 0 ? s.jumpPort : 22));
@@ -205,6 +214,7 @@ static bool ReadSessionFields(HWND dlg, SessionConfig& s, bool validate) {
     s.backspace = (bsSel == 1) ? 1 : 0;
     s.showSftp = IsDlgButtonChecked(dlg, IDC_SHOWSFTP) == BST_CHECKED;
     s.logSession = IsDlgButtonChecked(dlg, IDC_LOGSESSION) == BST_CHECKED;
+    s.saveSecrets = IsDlgButtonChecked(dlg, IDC_SAVESECRETS) == BST_CHECKED;
 
     int proxySel = (int)SendDlgItemMessageW(dlg, IDC_PROXY_TYPE, CB_GETCURSEL, 0, 0);
     if (proxySel < 0) proxySel = 0;
@@ -491,6 +501,9 @@ static INT_PTR CALLBACK SettingsDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARA
             SendDlgItemMessageW(dlg, IDC_SET_LANG, CB_SETCURSEL, ctx->cfg->language == 0 ? 1 : 0, 0);
             CheckDlgButton(dlg, IDC_SET_AUTOLOG, ctx->cfg->autoLogSessions ? BST_CHECKED : BST_UNCHECKED);
             DlgSetText(dlg, IDC_SET_LOGFOLDER, ctx->cfg->logFolder);
+            DlgSetText(dlg, IDC_SET_LOGMAX, std::to_wstring(ctx->cfg->logMaxMB));
+            DlgSetText(dlg, IDC_SET_EDITOR, ctx->cfg->externalEditor);
+            CheckDlgButton(dlg, IDC_SET_CONFIRMPASTE, ctx->cfg->confirmMultiLinePaste ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(dlg, IDC_SET_AUTOSFTP, ctx->cfg->autoSftp ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(dlg, IDC_SET_COPYONSELECT, ctx->cfg->copyOnSelect ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(dlg, IDC_SET_RIGHTCLICK, ctx->cfg->rightClickPaste ? BST_CHECKED : BST_UNCHECKED);
@@ -503,6 +516,11 @@ static INT_PTR CALLBACK SettingsDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARA
             if (id == IDC_SET_BROWSE_LOG) {
                 std::wstring f = PickFolder(dlg, Tr(L"选择日志目录", L"Choose log folder"));
                 if (!f.empty()) DlgSetText(dlg, IDC_SET_LOGFOLDER, f);
+                return TRUE;
+            }
+            if (id == IDC_SET_BROWSE_EDITOR) {
+                std::wstring f = PickOpenFile(dlg, false, nullptr);
+                if (!f.empty()) DlgSetText(dlg, IDC_SET_EDITOR, f);
                 return TRUE;
             }
             if (id == IDOK) {
@@ -527,6 +545,12 @@ static INT_PTR CALLBACK SettingsDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARA
                 ctx->cfg->language = (langSel == 1) ? 0 : 1;
                 ctx->cfg->autoLogSessions = IsDlgButtonChecked(dlg, IDC_SET_AUTOLOG) == BST_CHECKED;
                 ctx->cfg->logFolder = TrimW(DlgGetText(dlg, IDC_SET_LOGFOLDER));
+                int lm = _wtoi(DlgGetText(dlg, IDC_SET_LOGMAX).c_str());
+                if (lm < 1) lm = 1;
+                if (lm > 1024) lm = 1024;
+                ctx->cfg->logMaxMB = lm;
+                ctx->cfg->externalEditor = TrimW(DlgGetText(dlg, IDC_SET_EDITOR));
+                ctx->cfg->confirmMultiLinePaste = IsDlgButtonChecked(dlg, IDC_SET_CONFIRMPASTE) == BST_CHECKED;
                 ctx->cfg->autoSftp = IsDlgButtonChecked(dlg, IDC_SET_AUTOSFTP) == BST_CHECKED;
                 ctx->cfg->copyOnSelect = IsDlgButtonChecked(dlg, IDC_SET_COPYONSELECT) == BST_CHECKED;
                 ctx->cfg->rightClickPaste = IsDlgButtonChecked(dlg, IDC_SET_RIGHTCLICK) == BST_CHECKED;
@@ -704,5 +728,164 @@ bool ShowConflictDialog(HWND owner, SftpConflictPrompt& p) {
     if (r == IDOK) return true;
     p.cancelled = true;
     return false;
+}
+
+struct KnownHostsCtx {
+    AppConfig* cfg = nullptr;
+};
+
+static void FillKnownHostsList(HWND dlg, KnownHostsCtx* ctx) {
+    HWND lb = GetDlgItem(dlg, IDC_KH_LIST);
+    SendMessageW(lb, LB_RESETCONTENT, 0, 0);
+    for (const auto& kv : ctx->cfg->knownHosts) {
+        std::wstring item = kv.first + L"    " + kv.second;
+        SendMessageW(lb, LB_ADDSTRING, 0, (LPARAM)item.c_str());
+    }
+}
+
+static INT_PTR CALLBACK KnownHostsDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto* ctx = (KnownHostsCtx*)GetWindowLongPtrW(dlg, GWLP_USERDATA);
+    switch (msg) {
+        case WM_INITDIALOG:
+            ctx = (KnownHostsCtx*)lParam;
+            SetWindowLongPtrW(dlg, GWLP_USERDATA, (LONG_PTR)ctx);
+            CenterDialog(dlg);
+            LocalizeDialogTexts(dlg);
+            SetWindowTextW(dlg, Tr(L"KubaTerm - 已知主机密钥", L"KubaTerm - Known Host Keys"));
+            FillKnownHostsList(dlg, ctx);
+            return TRUE;
+        case WM_COMMAND: {
+            int id = LOWORD(wParam);
+            if (!ctx) break;
+            if (id == IDC_KH_DELETE) {
+                HWND lb = GetDlgItem(dlg, IDC_KH_LIST);
+                int sel = (int)SendMessageW(lb, LB_GETCURSEL, 0, 0);
+                if (sel >= 0) {
+                    std::vector<std::wstring> keys;
+                    for (const auto& kv : ctx->cfg->knownHosts) keys.push_back(kv.first);
+                    if (sel < (int)keys.size()) {
+                        ctx->cfg->knownHosts.erase(keys[(size_t)sel]);
+                        ctx->cfg->save();
+                        FillKnownHostsList(dlg, ctx);
+                    }
+                }
+                return TRUE;
+            }
+            if (id == IDC_KH_COPY) {
+                HWND lb = GetDlgItem(dlg, IDC_KH_LIST);
+                int sel = (int)SendMessageW(lb, LB_GETCURSEL, 0, 0);
+                if (sel >= 0) {
+                    wchar_t buf[2048];
+                    buf[0] = 0;
+                    SendMessageW(lb, LB_GETTEXT, (WPARAM)sel, (LPARAM)buf);
+                    std::wstring item = buf;
+                    size_t pos = item.find(L"    ");
+                    std::wstring fp = (pos == std::wstring::npos) ? item : item.substr(pos + 4);
+                    if (OpenClipboard(dlg)) {
+                        EmptyClipboard();
+                        size_t bytes = (fp.size() + 1) * sizeof(wchar_t);
+                        HGLOBAL hm = GlobalAlloc(GMEM_MOVEABLE, bytes);
+                        if (hm) {
+                            void* p = GlobalLock(hm);
+                            if (p) { memcpy(p, fp.c_str(), bytes); GlobalUnlock(hm); SetClipboardData(CF_UNICODETEXT, hm); }
+                            else GlobalFree(hm);
+                        }
+                        CloseClipboard();
+                    }
+                }
+                return TRUE;
+            }
+            if (id == IDC_KH_CLOSE || id == IDCANCEL) {
+                EndDialog(dlg, IDOK);
+                return TRUE;
+            }
+            break;
+        }
+        case WM_CLOSE:
+            EndDialog(dlg, IDOK);
+            return TRUE;
+    }
+    return FALSE;
+}
+
+bool ShowKnownHostsDialog(HWND owner, AppConfig& cfg) {
+    KnownHostsCtx ctx;
+    ctx.cfg = &cfg;
+    DialogBoxParamW(g_hInst, MAKEINTRESOURCEW(IDD_KNOWNHOSTS), owner, KnownHostsDlgProc, (LPARAM)&ctx);
+    return true;
+}
+
+struct PropsCtx {
+    const SftpEntry* entry = nullptr;
+    uint32_t* outMode = nullptr;
+};
+
+static INT_PTR CALLBACK PropsDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto* ctx = (PropsCtx*)GetWindowLongPtrW(dlg, GWLP_USERDATA);
+    switch (msg) {
+        case WM_INITDIALOG: {
+            ctx = (PropsCtx*)lParam;
+            SetWindowLongPtrW(dlg, GWLP_USERDATA, (LONG_PTR)ctx);
+            CenterDialog(dlg);
+            LocalizeDialogTexts(dlg);
+            SetWindowTextW(dlg, Tr(L"KubaTerm - 远程文件属性", L"KubaTerm - Remote File Properties"));
+            const SftpEntry& e = *ctx->entry;
+            std::wstring info;
+            info += Tr(L"名称：", L"Name: "); info += Utf8ToWide(e.name); info += L"\r\n";
+            info += Tr(L"类型：", L"Type: ");
+            info += Tr(e.isDir ? L"文件夹" : (e.isLink ? L"符号链接" : L"文件"),
+                        e.isDir ? L"Directory" : (e.isLink ? L"Symbolic link" : L"File"));
+            info += L"\r\n";
+            info += Tr(L"大小：", L"Size: "); info += FormatSize(e.size); info += L"\r\n";
+            info += Tr(L"修改时间：", L"Modified: "); info += FormatTime(e.mtime); info += L"\r\n";
+            info += Tr(L"所有者/组：", L"Owner/Group: "); info += Utf8ToWide(e.owner); info += L" / "; info += Utf8ToWide(e.group); info += L"\r\n";
+            info += Tr(L"权限：", L"Permissions: "); info += Utf8ToWide(e.access);
+            DlgSetText(dlg, IDC_PROP_INFO, info);
+            uint32_t mode = e.perms & 07777;
+            wchar_t obuf[32];
+            swprintf(obuf, 32, L"%o", mode);
+            DlgSetText(dlg, IDC_PROP_MODE, obuf);
+            return TRUE;
+        }
+        case WM_COMMAND: {
+            int id = LOWORD(wParam);
+            if (!ctx) break;
+            if (id == IDOK) {
+                std::wstring ms = TrimW(DlgGetText(dlg, IDC_PROP_MODE));
+                if (ms.empty()) ms = L"644";
+                unsigned int parsed = 0;
+                bool valid = true;
+                for (wchar_t ch : ms) {
+                    if (ch < L'0' || ch > L'7') { valid = false; break; }
+                    parsed = parsed * 8 + (unsigned int)(ch - L'0');
+                }
+                if (!valid || parsed > 07777) {
+                    MessageBoxW(dlg, Tr(L"请输入 0-7777 的八进制权限值。", L"Please enter a valid octal permission value (0-7777)."),
+                                L"KubaTerm", MB_OK | MB_ICONWARNING);
+                    return TRUE;
+                }
+                uint32_t typeBits = ctx->entry->perms & ~07777u;
+                *ctx->outMode = typeBits | parsed;
+                EndDialog(dlg, IDOK);
+                return TRUE;
+            }
+            if (id == IDCANCEL) {
+                EndDialog(dlg, IDCANCEL);
+                return TRUE;
+            }
+            break;
+        }
+        case WM_CLOSE:
+            EndDialog(dlg, IDCANCEL);
+            return TRUE;
+    }
+    return FALSE;
+}
+
+bool ShowSftpPropertiesDialog(HWND owner, const SftpEntry& entry, uint32_t& outMode) {
+    PropsCtx ctx;
+    ctx.entry = &entry;
+    ctx.outMode = &outMode;
+    return DialogBoxParamW(g_hInst, MAKEINTRESOURCEW(IDD_PROPS), owner, PropsDlgProc, (LPARAM)&ctx) == IDOK;
 }
 

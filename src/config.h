@@ -13,6 +13,7 @@ struct SessionConfig {
     bool showSftp = true;
     bool useAgent = false;  // authenticate via SSH agent (Pageant / OpenSSH ssh-agent)
     bool logSession = false;
+    bool saveSecrets = true;
 
     // Proxy (SOCKS5 or HTTP CONNECT) used to reach the jump host, or the target if no jump host
     int proxyType = 0;      // 0 = none, 1 = SOCKS5, 2 = HTTP CONNECT
@@ -46,6 +47,9 @@ struct AppConfig {
     int language = 1; // 1 = Chinese, 0 = English
     bool autoLogSessions = false;
     std::wstring logFolder;
+    int logMaxMB = 5;
+    bool confirmMultiLinePaste = true;
+    std::wstring externalEditor;
     int configVersion = 0;
 
     std::map<std::wstring, std::wstring> knownHosts; // "host:port" -> fingerprint hex

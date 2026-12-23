@@ -40,6 +40,7 @@ struct SftpUiState {
     std::string path;
     std::vector<SftpEntry> entries;
     std::wstring status;
+    bool paused = false;
     std::vector<TransferItem> transfers;
 };
 
@@ -70,6 +71,8 @@ struct Session {
     int sftpPending = 0;
     std::wstring title;
     std::wstring logPath;
+    bool customTitle = false;
+    bool hasActivity = false;
     SftpUiState sf;
 };
 
@@ -101,6 +104,11 @@ struct App::Impl {
     std::vector<RECT> tabRects_;
     std::vector<RECT> closeRects_;
     RECT plusRect_{};
+    int tabPressIdx_ = -1;
+    int tabPressX_ = 0;
+    int tabPressY_ = 0;
+    bool tabPressClose_ = false;
+    bool tabDragging_ = false;
 
     bool hasPrefill_ = false;
     bool autoConnect_ = false;
@@ -108,6 +116,10 @@ struct App::Impl {
     SessionConfig prefill_;
     std::map<int, PendingEdit> pendingEdits_;
     std::vector<EditWatch> editWatches_;
+    struct ClipboardDl { int sessionId = 0; std::wstring local; };
+    std::map<int, ClipboardDl> clipDownloads_;
+    std::vector<std::wstring> clipDone_;
+    bool broadcast_ = false;
 
     Impl();
     ~Impl();
@@ -168,6 +180,13 @@ struct App::Impl {
     void ClearDoneTransfers(Session* s);
     void EditRemoteFile(Session* s, const std::string& remote, const std::wstring& name);
     void CheckEditWatches();
+    void DownloadFilesToClipboard(Session* s, const std::vector<std::string>& remotes);
+    void FinishClipboardIfReady();
+    void OnTabLButtonDown(int x, int y);
+    void OnTabMouseMove(int x, int y);
+    void OnTabLButtonUp(int x, int y);
+    void OnTabContextMenu(int x, int y);
+    void ReorderTab(int from, int to);
     static std::wstring BuildEditTempPath(int sessionId, const std::wstring& name);
 
     void ExecuteMenuCommand(int id);
@@ -314,6 +333,7 @@ void App::Impl::RebuildMenu() {
     HMENU tm = addSub(L"工具(&T)", L"&Tools");
     AppendMenuW(tm, MF_STRING, IDM_TOOLS_SETTINGS, Tr(L"设置...", L"&Settings..."));
     AppendMenuW(tm, MF_STRING, IDM_TOOLS_TOGGLE_LOG, Tr(L"开始/停止会话日志", L"Start/Stop Session Logging"));
+    AppendMenuW(tm, MF_STRING, IDM_TOOLS_KNOWNHOSTS, Tr(L"已知主机密钥...", L"Known Host Keys..."));
 
     HMENU hm = addSub(L"帮助(&H)", L"&Help");
     AppendMenuW(hm, MF_STRING, IDM_HELP_ABOUT, Tr(L"关于 KubaTerm", L"&About KubaTerm"));
@@ -611,6 +631,14 @@ void App::Impl::PaintTabs(HDC dc, const RECT& rc) {
         SetTextColor(dc, active ? RGB(190, 190, 190) : RGB(110, 110, 110));
         RECT crCopy = cr;
         DrawTextW(dc, L"\u00D7", 1, &crCopy, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+        if (!active && s->hasActivity) {
+            HBRUSH ab = CreateSolidBrush(RGB(53, 132, 228));
+            HPEN ap = CreatePen(PS_SOLID, 1, RGB(53, 132, 228));
+            HGDIOBJ ob = SelectObject(dc, ab), op = SelectObject(dc, ap);
+            Ellipse(dc, cr.left - 10, r.top + 12, cr.left - 3, r.top + 19);
+            SelectObject(dc, op); SelectObject(dc, ob);
+            DeleteObject(ab); DeleteObject(ap);
+        }
     }
 
     // Plus button (light rounded box)
@@ -656,6 +684,144 @@ void App::Impl::OnTabMouse(int x, int y, bool middle) {
     }
 }
 
+void App::Impl::OnTabLButtonDown(int x, int y) {
+    if (!tabBar_) return;
+    HDC dc = GetDC(tabBar_);
+    std::vector<RECT> tabs, closes;
+    RECT plus;
+    ComputeTabRects(dc, tabs, closes, plus);
+    ReleaseDC(tabBar_, dc);
+    tabPressIdx_ = -1;
+    tabPressClose_ = false;
+    tabDragging_ = false;
+    tabPressX_ = x;
+    tabPressY_ = y;
+    POINT pt{x, y};
+    for (int i = 0; i < (int)closes.size(); ++i) {
+        if (PtInRect(&closes[(size_t)i], pt)) {
+            tabPressIdx_ = i;
+            tabPressClose_ = true;
+            SetCapture(tabBar_);
+            return;
+        }
+    }
+    for (int i = 0; i < (int)tabs.size(); ++i) {
+        if (PtInRect(&tabs[(size_t)i], pt)) {
+            tabPressIdx_ = i;
+            SetCapture(tabBar_);
+            return;
+        }
+    }
+    if (PtInRect(&plus, pt)) MenuNewSession();
+}
+
+void App::Impl::ReorderTab(int from, int to) {
+    if (from == to || from < 0 || to < 0 || from >= (int)sessions_.size() || to >= (int)sessions_.size()) return;
+    Session* active = ActiveSession();
+    auto sp = std::move(sessions_[(size_t)from]);
+    sessions_.erase(sessions_.begin() + from);
+    sessions_.insert(sessions_.begin() + to, std::move(sp));
+    activeIdx_ = -1;
+    for (int i = 0; i < (int)sessions_.size(); ++i) {
+        if (sessions_[(size_t)i].get() == active) { activeIdx_ = i; break; }
+    }
+    if (activeIdx_ < 0 && !sessions_.empty()) activeIdx_ = 0;
+    Layout();
+    UpdateTabBar();
+    UpdateStatusBar();
+}
+
+void App::Impl::OnTabMouseMove(int x, int y) {
+    if (!tabBar_ || tabPressIdx_ < 0 || tabPressClose_) return;
+    if (!tabDragging_ && abs(x - tabPressX_) > 6) tabDragging_ = true;
+    if (!tabDragging_) return;
+    HDC dc = GetDC(tabBar_);
+    std::vector<RECT> tabs, closes;
+    RECT plus;
+    ComputeTabRects(dc, tabs, closes, plus);
+    ReleaseDC(tabBar_, dc);
+    if (tabs.empty()) return;
+    int target = 0;
+    for (int i = 0; i < (int)tabs.size(); ++i) {
+        int center = (tabs[(size_t)i].left + tabs[(size_t)i].right) / 2;
+        if (x >= center) target = i;
+    }
+    if (target != tabPressIdx_) {
+        ReorderTab(tabPressIdx_, target);
+        tabPressIdx_ = target;
+    }
+    UpdateTabBar();
+}
+
+void App::Impl::OnTabLButtonUp(int x, int y) {
+    if (!tabBar_) return;
+    if (GetCapture() == tabBar_) ReleaseCapture();
+    int idx = tabPressIdx_;
+    bool wasClose = tabPressClose_;
+    bool wasDragging = tabDragging_;
+    tabPressIdx_ = -1;
+    tabPressClose_ = false;
+    tabDragging_ = false;
+    if (idx < 0) return;
+    if (wasClose) {
+        HDC dc = GetDC(tabBar_);
+        std::vector<RECT> tabs, closes;
+        RECT plus;
+        ComputeTabRects(dc, tabs, closes, plus);
+        ReleaseDC(tabBar_, dc);
+        POINT pt{x, y};
+        if (idx < (int)closes.size() && PtInRect(&closes[(size_t)idx], pt)) CloseSession(idx);
+        return;
+    }
+    if (!wasDragging) ActivateSession(idx);
+    else UpdateTabBar();
+}
+
+void App::Impl::OnTabContextMenu(int x, int y) {
+    if (!tabBar_) return;
+    HDC dc = GetDC(tabBar_);
+    std::vector<RECT> tabs, closes;
+    RECT plus;
+    ComputeTabRects(dc, tabs, closes, plus);
+    ReleaseDC(tabBar_, dc);
+    POINT pt{x, y};
+    int idx = -1;
+    for (int i = 0; i < (int)tabs.size(); ++i) {
+        if (PtInRect(&tabs[(size_t)i], pt)) { idx = i; break; }
+    }
+    if (idx < 0) return;
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    AppendMenuW(menu, MF_STRING, 1, Tr(L"重命名标签...", L"Rename tab..."));
+    AppendMenuW(menu, MF_STRING, 2, Tr(L"复制会话到新标签", L"Duplicate session in new tab"));
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, 3, Tr(L"关闭标签", L"Close tab"));
+    POINT screen = pt;
+    ClientToScreen(tabBar_, &screen);
+    SetForegroundWindow(hwnd_);
+    int cmd = (int)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screen.x, screen.y, 0, hwnd_, nullptr);
+    DestroyMenu(menu);
+    if (idx < 0 || idx >= (int)sessions_.size()) return;
+    Session* s = sessions_[(size_t)idx].get();
+    if (cmd == 1) {
+        std::wstring name = s->title;
+        if (InputBox(hwnd_, Tr(L"重命名标签", L"Rename Tab"), Tr(L"标签名称：", L"Tab title:"), name)) {
+            name = TrimW(name);
+            if (!name.empty()) {
+                s->title = name;
+                s->customTitle = true;
+                UpdateTabBar();
+                UpdateWindowTitle();
+            }
+        }
+    } else if (cmd == 2) {
+        SessionConfig cfg = s->cfg;
+        OpenSession(cfg);
+    } else if (cmd == 3) {
+        CloseSession(idx);
+    }
+}
+
 LRESULT CALLBACK App::Impl::TabWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     Impl* self = nullptr;
     if (msg == WM_NCCREATE) {
@@ -679,7 +845,16 @@ LRESULT CALLBACK App::Impl::TabWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             return 0;
         }
         case WM_LBUTTONDOWN:
-            self->OnTabMouse(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), false);
+            self->OnTabLButtonDown(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+            return 0;
+        case WM_MOUSEMOVE:
+            self->OnTabMouseMove(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+            return 0;
+        case WM_LBUTTONUP:
+            self->OnTabLButtonUp(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+            return 0;
+        case WM_RBUTTONUP:
+            self->OnTabContextMenu(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
             return 0;
         case WM_MBUTTONDOWN:
             self->OnTabMouse(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), true);
@@ -709,6 +884,12 @@ static std::wstring SanitizeLogName(std::wstring s) {
 
 void App::Impl::OpenSession(const SessionConfig& cfg) {
     SessionConfig sc = cfg;
+    if ((!sc.useAgent && sc.keyfile.empty() && sc.password.empty()) ||
+        (sc.useJump && sc.jumpAuth == 0 && sc.jumpKeyfile.empty() && sc.jumpPassword.empty())) {
+        SessionConfig out;
+        if (!ShowSessionsDialog(hwnd_, config, out, &sc)) return;
+        sc = out;
+    }
     if (sc.port <= 0 || sc.port > 65535) sc.port = 22;
     if (sc.name.empty()) sc.name = sc.username + L"@" + sc.host;
     if (sc.backspace != 0 && sc.backspace != 1) sc.backspace = config.defaultBackspace;
@@ -726,18 +907,27 @@ void App::Impl::OpenSession(const SessionConfig& cfg) {
     s->term->applyConfig(config);
     s->term->setBackspaceMode(sc.backspace);
     s->term->setCallbacks(
-        [s](const std::string& bytes) {
-            if (s->shell) s->shell->send(bytes);
+        [this, s](const std::string& bytes) {
+            if (broadcast_) {
+                for (auto& sp : sessions_) {
+                    if (sp->connected && sp->shell) sp->shell->send(bytes);
+                }
+            } else if (s->shell) {
+                s->shell->send(bytes);
+            }
         },
         [this, s](int cols, int rows) {
             if (s->shell) s->shell->resize(cols, rows);
             if (IsActive(s)) UpdateStatusBar();
         },
         [this, s](const std::wstring& title) {
-            if (!title.empty()) s->title = title;
+            if (!title.empty() && !s->customTitle) s->title = title;
             UpdateTabBar();
             if (IsActive(s)) UpdateStatusBar();
         });
+    s->term->setCwdCallback([this, s](const std::string& cwd) {
+        if (IsActive(s) && s->sf.connected && s->sftp) RequestSftpList(s, cwd);
+    });
     s->term->appendSystem(L"Connecting to " + sc.username + L"@" + sc.host + L":" +
                           std::to_wstring(sc.port) + L" ...");
     if (sc.logSession || config.autoLogSessions) {
@@ -880,6 +1070,10 @@ void App::Impl::ReconnectActive() {
 
 void App::Impl::ActivateSession(int idx) {
     if (idx < 0 || idx >= (int)sessions_.size()) return;
+    if (sessions_[(size_t)idx]->hasActivity) {
+        sessions_[(size_t)idx]->hasActivity = false;
+        UpdateTabBar();
+    }
     if (idx == activeIdx_) { FocusActive(); return; }
     activeIdx_ = idx;
     Layout();
@@ -922,6 +1116,7 @@ void App::Impl::UpdateSftpPanelForActive() {
     s->sf.busy = (s->sftpPending > 0);
     sftpPanel_->setState(s->sf.connected, s->sf.connecting, s->sf.busy,
                          s->sf.error, s->sf.path, s->sf.entries, s->sf.status);
+    sftpPanel_->setPaused(s->sf.paused);
     UpdateTransfersPanel(s);
 }
 
@@ -1199,6 +1394,36 @@ void App::Impl::SetupSftpCallbacks() {
     sftpPanel_->onClearDoneTransfers = [this]() {
         Session* s = ActiveSession();
         ClearDoneTransfers(s);
+    };
+    sftpPanel_->onPauseToggle = [this]() {
+        Session* s = ActiveSession();
+        if (!s || !s->sftp) return;
+        if (s->sf.paused) {
+            s->sf.paused = false;
+            s->sftp->resume();
+            s->sf.status = Tr(L"已继续传输", L"Transfer resumed");
+        } else {
+            s->sf.paused = true;
+            s->sftp->pause();
+            s->sf.status = Tr(L"传输已暂停", L"Transfer paused");
+        }
+        if (IsActive(s)) UpdateSftpPanelForActive();
+        UpdateStatusBar();
+    };
+    sftpPanel_->onSetPermissions = [this](const std::string& path, uint32_t perms) {
+        Session* s = ActiveSession();
+        if (!s || !s->sf.connected || !s->sftp) return;
+        s->sftpPending++;
+        s->sf.busy = true;
+        int jobId = s->sftp->setPermissions(path, perms);
+        AddTransferItem(s, jobId, 7, std::wstring(Tr(L"修改权限 ", L"Permissions ")) + Utf8ToWide(RemoteBaseName(path)), L"", path);
+        s->sf.status = Tr(L"正在修改权限...", L"Updating permissions...");
+        if (IsActive(s)) UpdateSftpPanelForActive();
+        UpdateStatusBar();
+    };
+    sftpPanel_->onCopyFilesToClipboard = [this](const std::vector<std::string>& remotes) {
+        Session* s = ActiveSession();
+        DownloadFilesToClipboard(s, remotes);
     };
 }
 

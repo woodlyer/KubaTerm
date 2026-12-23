@@ -20,6 +20,7 @@ public:
     void setConnected(bool connected);
     void applyConfig(const AppConfig& cfg);
     void setBackspaceMode(int mode);
+    void setCwdCallback(std::function<void(const std::string&)> cb);
     int backspaceMode() const;
 
     int cols() const;

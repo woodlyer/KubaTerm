@@ -79,6 +79,11 @@ int SftpClient::remove(const std::string& path, bool isDir) {
 int SftpClient::rename(const std::string& oldPath, const std::string& newPath) {
     Job j; j.type = Job::Rename; j.remote = oldPath; j.remote2 = newPath; return enqueue(j);
 }
+int SftpClient::setPermissions(const std::string& path, uint32_t perms) {
+    Job j; j.type = Job::SetPerm; j.remote = path; j.mode = perms; return enqueue(j);
+}
+void SftpClient::pause() { paused_.store(true); }
+void SftpClient::resume() { paused_.store(false); }
 
 static bool ListDirectory(LIBSSH2_SFTP* sftp, const std::string& path,
                           std::vector<SftpEntry>& out, std::string& err) {
@@ -232,10 +237,18 @@ static int ResolveConflict(TransferCtx& ctx, bool isUpload, const std::wstring& 
     return p.policy;
 }
 
+static bool WaitIfPaused(std::atomic<bool>& running, std::atomic<bool>& cancel, std::atomic<bool>& paused) {
+    while (paused.load()) {
+        if (!running.load() || cancel.load()) return false;
+        Sleep(50);
+    }
+    return running.load() && !cancel.load();
+}
+
 static bool DoDownload(LIBSSH2_SFTP* sftp, const std::string& remote, const std::wstring& local,
                        SftpResult& prog, std::function<void(const SftpResult&)> onProgress,
                        std::atomic<bool>& running, std::atomic<bool>& cancel,
-                       TransferCtx& ctx, std::string& err) {
+                       std::atomic<bool>& paused, TransferCtx& ctx, std::string& err) {
     LIBSSH2_SFTP_HANDLE* rh = libssh2_sftp_open_ex(
         sftp, remote.c_str(), (unsigned int)remote.size(),
         LIBSSH2_FXF_READ, 0, LIBSSH2_SFTP_OPENFILE);
@@ -254,37 +267,42 @@ static bool DoDownload(LIBSSH2_SFTP* sftp, const std::string& remote, const std:
         uint64_t existing = 0;
         if (!(ea & FILE_ATTRIBUTE_DIRECTORY)) {
             WIN32_FILE_ATTRIBUTE_DATA fad{};
-            if (GetFileAttributesExW(effLocal.c_str(), GetFileExInfoStandard, &fad)) {
+            if (GetFileAttributesExW(effLocal.c_str(), GetFileExInfoStandard, &fad))
                 existing = ((uint64_t)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
-            }
         }
         int pol = ResolveConflict(ctx, false, Utf8ToWide(RemoteBaseName(remote)), total, existing, err);
-        if (pol < 0) {
-            libssh2_sftp_close_handle(rh);
-            return false;
-        }
-        if (pol == 1) {
-            ctx.skipped++;
-            libssh2_sftp_close_handle(rh);
-            return true;
-        }
+        if (pol < 0) { libssh2_sftp_close_handle(rh); return false; }
+        if (pol == 1) { ctx.skipped++; libssh2_sftp_close_handle(rh); return true; }
         if (pol == 2) effLocal = AutoRenameLocal(effLocal);
     }
 
-    HANDLE hf = CreateFileW(effLocal.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+    std::wstring partPath = effLocal + L".kuba.part";
+    HANDLE hf = CreateFileW(partPath.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
                             FILE_ATTRIBUTE_NORMAL, nullptr);
     if (hf == INVALID_HANDLE_VALUE) {
         err = "Cannot create local file: " + FormatLastError(GetLastError());
         libssh2_sftp_close_handle(rh);
         return false;
     }
+    LARGE_INTEGER li{};
+    uint64_t resumeOff = 0;
+    if (GetFileSizeEx(hf, &li)) resumeOff = (uint64_t)li.QuadPart;
+    if (resumeOff > total) {
+        resumeOff = 0;
+        SetEndOfFile(hf);
+    }
+    LARGE_INTEGER zero{};
+    LARGE_INTEGER pos{};
+    pos.QuadPart = (LONGLONG)resumeOff;
+    SetFilePointerEx(hf, pos, nullptr, FILE_BEGIN);
+    if (resumeOff > 0) libssh2_sftp_seek64(rh, resumeOff);
 
     std::vector<char> buf(512 * 1024);
-    uint64_t done = 0;
+    uint64_t done = resumeOff;
     ULONGLONG lastProg = 0;
     bool ok = true;
     for (;;) {
-        if (!running.load() || cancel.load()) { err = "Transfer cancelled"; ok = false; break; }
+        if (!WaitIfPaused(running, cancel, paused)) { err = "Transfer cancelled"; ok = false; break; }
         ssize_t n = libssh2_sftp_read(rh, buf.data(), buf.size());
         if (n > 0) {
             DWORD written = 0;
@@ -311,8 +329,9 @@ static bool DoDownload(LIBSSH2_SFTP* sftp, const std::string& remote, const std:
     }
     libssh2_sftp_close_handle(rh);
     CloseHandle(hf);
-    if (!ok) {
-        DeleteFileW(effLocal.c_str());
+    if (!ok) return false;
+    if (!MoveFileExW(partPath.c_str(), effLocal.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        err = "Cannot finalize downloaded file: " + FormatLastError(GetLastError());
         return false;
     }
     if (attrs.flags & LIBSSH2_SFTP_ATTR_ACMODTIME) {
@@ -332,7 +351,7 @@ static bool DoDownload(LIBSSH2_SFTP* sftp, const std::string& remote, const std:
 static bool DoUpload(LIBSSH2_SFTP* sftp, const std::wstring& local, const std::string& remote,
                      SftpResult& prog, std::function<void(const SftpResult&)> onProgress,
                      std::atomic<bool>& running, std::atomic<bool>& cancel,
-                     TransferCtx& ctx, std::string& err) {
+                     std::atomic<bool>& paused, TransferCtx& ctx, std::string& err) {
     HANDLE hf = CreateFileW(local.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (hf == INVALID_HANDLE_VALUE) {
@@ -349,34 +368,43 @@ static bool DoUpload(LIBSSH2_SFTP* sftp, const std::wstring& local, const std::s
                              LIBSSH2_SFTP_STAT, &ra) == 0) {
         int pol = ResolveConflict(ctx, true, Utf8ToWide(RemoteBaseName(effRemote)), total,
                                   (ra.flags & LIBSSH2_SFTP_ATTR_SIZE) ? ra.filesize : 0, err);
-        if (pol < 0) {
-            CloseHandle(hf);
-            return false;
-        }
-        if (pol == 1) {
-            ctx.skipped++;
-            CloseHandle(hf);
-            return true;
-        }
+        if (pol < 0) { CloseHandle(hf); return false; }
+        if (pol == 1) { ctx.skipped++; CloseHandle(hf); return true; }
         if (pol == 2) effRemote = AutoRenameRemote(sftp, effRemote);
     }
 
+    std::string partRemote = effRemote + ".kuba.part";
+    LIBSSH2_SFTP_ATTRIBUTES pa{};
+    uint64_t resumeOff = 0;
+    if (libssh2_sftp_stat_ex(sftp, partRemote.c_str(), (unsigned int)partRemote.size(),
+                             LIBSSH2_SFTP_STAT, &pa) == 0 &&
+        (pa.flags & LIBSSH2_SFTP_ATTR_PERMISSIONS) && LIBSSH2_SFTP_S_ISREG(pa.permissions) &&
+        (pa.flags & LIBSSH2_SFTP_ATTR_SIZE)) {
+        resumeOff = pa.filesize;
+    }
+    if (resumeOff > total) resumeOff = 0;
+    unsigned long openFlags = LIBSSH2_FXF_WRITE | LIBSSH2_FXF_CREAT;
+    if (resumeOff == 0) openFlags |= LIBSSH2_FXF_TRUNC;
     LIBSSH2_SFTP_HANDLE* rh = libssh2_sftp_open_ex(
-        sftp, effRemote.c_str(), (unsigned int)effRemote.size(),
-        LIBSSH2_FXF_WRITE | LIBSSH2_FXF_CREAT | LIBSSH2_FXF_TRUNC,
-        0644, LIBSSH2_SFTP_OPENFILE);
+        sftp, partRemote.c_str(), (unsigned int)partRemote.size(), openFlags, 0644, LIBSSH2_SFTP_OPENFILE);
     if (!rh) {
         err = SftpErr(sftp, ("Cannot create remote file '" + effRemote + "'").c_str());
         CloseHandle(hf);
         return false;
     }
+    if (resumeOff > 0) {
+        libssh2_sftp_seek64(rh, resumeOff);
+        LARGE_INTEGER pos{};
+        pos.QuadPart = (LONGLONG)resumeOff;
+        SetFilePointerEx(hf, pos, nullptr, FILE_BEGIN);
+    }
 
     std::vector<char> buf(512 * 1024);
-    uint64_t done = 0;
+    uint64_t done = resumeOff;
     ULONGLONG lastProg = 0;
     bool ok = true;
     for (;;) {
-        if (!running.load() || cancel.load()) { err = "Transfer cancelled"; ok = false; break; }
+        if (!WaitIfPaused(running, cancel, paused)) { err = "Transfer cancelled"; ok = false; break; }
         DWORD nr = 0;
         if (!ReadFile(hf, buf.data(), (DWORD)buf.size(), &nr, nullptr)) {
             err = "Read failed: " + FormatLastError(GetLastError());
@@ -407,7 +435,16 @@ static bool DoUpload(LIBSSH2_SFTP* sftp, const std::wstring& local, const std::s
     }
     libssh2_sftp_close_handle(rh);
     CloseHandle(hf);
-    return ok;
+    if (!ok) return false;
+    int rrc = libssh2_sftp_rename_ex(
+        sftp, partRemote.c_str(), (unsigned int)partRemote.size(),
+        effRemote.c_str(), (unsigned int)effRemote.size(),
+        LIBSSH2_SFTP_RENAME_OVERWRITE | LIBSSH2_SFTP_RENAME_ATOMIC | LIBSSH2_SFTP_RENAME_NATIVE);
+    if (rrc != 0) {
+        err = SftpErr(sftp, "Cannot finalize uploaded file");
+        return false;
+    }
+    return true;
 }
 
 static bool EnsureRemoteDir(LIBSSH2_SFTP* sftp, const std::string& path, std::string& err) {
@@ -429,6 +466,7 @@ static bool EnsureRemoteDir(LIBSSH2_SFTP* sftp, const std::string& path, std::st
 static bool UploadTree(LIBSSH2_SFTP* sftp, const std::wstring& localDir, const std::string& remoteDir,
                        SftpResult& prog, std::function<void(const SftpResult&)> onProgress,
                        std::atomic<bool>& running, std::atomic<bool>& cancel,
+                       std::atomic<bool>& paused,
                        TransferCtx& ctx, std::string& err, int depth) {
     if (depth > 32) { err = "Folder nesting is too deep"; return false; }
     if (!running.load() || cancel.load()) { err = "Transfer cancelled"; return false; }
@@ -447,7 +485,7 @@ static bool UploadTree(LIBSSH2_SFTP* sftp, const std::wstring& localDir, const s
         std::wstring localChild = JoinPathW(localDir, fd.cFileName);
         std::string remoteChild = RemoteJoin(remoteDir, WideToUtf8(fd.cFileName));
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            if (!UploadTree(sftp, localChild, remoteChild, prog, onProgress, running, cancel, ctx, err, depth + 1)) {
+            if (!UploadTree(sftp, localChild, remoteChild, prog, onProgress, running, cancel, paused, ctx, err, depth + 1)) {
                 ok = false;
                 break;
             }
@@ -456,7 +494,7 @@ static bool UploadTree(LIBSSH2_SFTP* sftp, const std::wstring& localDir, const s
             prog.done = 0;
             prog.total = 0;
             onProgress(prog);
-            if (!DoUpload(sftp, localChild, remoteChild, prog, onProgress, running, cancel, ctx, err)) {
+            if (!DoUpload(sftp, localChild, remoteChild, prog, onProgress, running, cancel, paused, ctx, err)) {
                 ok = false;
                 break;
             }
@@ -469,6 +507,7 @@ static bool UploadTree(LIBSSH2_SFTP* sftp, const std::wstring& localDir, const s
 static bool DownloadTree(LIBSSH2_SFTP* sftp, const std::string& remoteDir, const std::wstring& localDir,
                          SftpResult& prog, std::function<void(const SftpResult&)> onProgress,
                          std::atomic<bool>& running, std::atomic<bool>& cancel,
+                         std::atomic<bool>& paused,
                          TransferCtx& ctx, std::string& err, int depth) {
     if (depth > 32) { err = "Folder nesting is too deep"; return false; }
     if (!running.load() || cancel.load()) { err = "Transfer cancelled"; return false; }
@@ -486,14 +525,14 @@ static bool DownloadTree(LIBSSH2_SFTP* sftp, const std::string& remoteDir, const
         std::string remoteChild = RemoteJoin(remoteDir, e.name);
         std::wstring localChild = JoinPathW(localDir, Utf8ToWide(e.name));
         if (e.isDir) {
-            if (!DownloadTree(sftp, remoteChild, localChild, prog, onProgress, running, cancel, ctx, err, depth + 1))
+            if (!DownloadTree(sftp, remoteChild, localChild, prog, onProgress, running, cancel, paused, ctx, err, depth + 1))
                 return false;
         } else {
             prog.message = e.name;
             prog.done = 0;
             prog.total = e.size;
             onProgress(prog);
-            if (!DoDownload(sftp, remoteChild, localChild, prog, onProgress, running, cancel, ctx, err))
+            if (!DoDownload(sftp, remoteChild, localChild, prog, onProgress, running, cancel, paused, ctx, err))
                 return false;
         }
     }
@@ -617,6 +656,7 @@ void SftpClient::run() {
             continue;
         }
         if (!isTransfer) cancelRequested_.store(false);
+        if (isTransfer) paused_.store(false);
         std::string opErr;
 
         auto onProgress = [&](const SftpResult& p) {
@@ -639,7 +679,7 @@ void SftpClient::run() {
                 r->opName = "Download";
                 r->message = RemoteBaseName(job.remote);
                 SftpResult prog = *r;
-                if (DoDownload(sftp, job.remote, job.local, prog, onProgress, running_, cancelRequested_, ctx, opErr)) {
+                if (DoDownload(sftp, job.remote, job.local, prog, onProgress, running_, cancelRequested_, paused_, ctx, opErr)) {
                     r->ok = true;
                     r->message = "Downloaded " + RemoteBaseName(job.remote);
                 } else {
@@ -653,7 +693,7 @@ void SftpClient::run() {
                 r->opName = "Download folder";
                 r->message = RemoteBaseName(job.remote);
                 SftpResult prog = *r;
-                if (DownloadTree(sftp, job.remote, job.local, prog, onProgress, running_, cancelRequested_, ctx, opErr, 0)) {
+                if (DownloadTree(sftp, job.remote, job.local, prog, onProgress, running_, cancelRequested_, paused_, ctx, opErr, 0)) {
                     r->ok = true;
                     r->message = "Downloaded folder " + RemoteBaseName(job.remote);
                 } else {
@@ -670,10 +710,10 @@ void SftpClient::run() {
                 SftpResult prog = *r;
                 bool ok = false;
                 if (isDir) {
-                    ok = UploadTree(sftp, job.local, job.remote, prog, onProgress, running_, cancelRequested_, ctx, opErr, 0);
+                    ok = UploadTree(sftp, job.local, job.remote, prog, onProgress, running_, cancelRequested_, paused_, ctx, opErr, 0);
                     if (ok) r->message = "Uploaded folder " + WideToUtf8(BaseNameW(job.local));
                 } else {
-                    ok = DoUpload(sftp, job.local, job.remote, prog, onProgress, running_, cancelRequested_, ctx, opErr);
+                    ok = DoUpload(sftp, job.local, job.remote, prog, onProgress, running_, cancelRequested_, paused_, ctx, opErr);
                     if (ok) r->message = "Uploaded " + WideToUtf8(BaseNameW(job.local));
                 }
                 r->ok = ok;
@@ -718,6 +758,16 @@ void SftpClient::run() {
                     r->ok = false;
                     r->message = SftpErr(sftp, "Rename failed");
                 }
+                break;
+            }
+            case Job::SetPerm: {
+                r->opName = "Permissions";
+                LIBSSH2_SFTP_ATTRIBUTES attrs{};
+                attrs.flags = LIBSSH2_SFTP_ATTR_PERMISSIONS;
+                attrs.permissions = job.mode;
+                int rc = libssh2_sftp_setstat(sftp, job.remote.c_str(), &attrs);
+                if (rc == 0) { r->ok = true; r->message = "Permissions updated"; }
+                else { r->ok = false; r->message = SftpErr(sftp, "Cannot change permissions"); }
                 break;
             }
         }

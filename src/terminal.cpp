@@ -134,11 +134,16 @@ struct Terminal::Impl {
     HWND findPrev_ = nullptr;
     HWND findNext_ = nullptr;
     HWND findClose_ = nullptr;
+    HWND findCount_ = nullptr;
     bool findVisible_ = false;
+    std::wstring findStatus_;
+    std::function<void(const std::string&)> onCwd_;
 
     FILE* logFile_ = nullptr;
     std::string logLine_;
     int logEscState_ = 0;
+    int logMaxMB_ = 5;
+    bool confirmMultiLinePaste_ = true;
 
     int cols_ = 80;
     int rows_ = 24;
@@ -294,6 +299,8 @@ void Terminal::applyConfig(const AppConfig& cfg) {
     impl_->scrollbackMax_ = std::max(100, cfg.scrollback);
     impl_->copyOnSelect_ = cfg.copyOnSelect;
     impl_->rightClickPaste_ = cfg.rightClickPaste;
+    impl_->confirmMultiLinePaste_ = cfg.confirmMultiLinePaste;
+    impl_->logMaxMB_ = std::max(1, cfg.logMaxMB);
     impl_->themeName_ = cfg.themeName;
     impl_->applyGhosttyTheme();
     impl_->applyScrollbackLimit();
@@ -303,6 +310,7 @@ void Terminal::applyConfig(const AppConfig& cfg) {
     impl_->invalidateAll();
 }
 void Terminal::setBackspaceMode(int mode) { impl_->backspaceMode_ = (mode == 1) ? 1 : 0; }
+void Terminal::setCwdCallback(std::function<void(const std::string&)> cb) { impl_->onCwd_ = std::move(cb); }
 int Terminal::backspaceMode() const { return impl_->backspaceMode_; }
 int Terminal::cols() const { return impl_->cols_; }
 int Terminal::rows() const { return impl_->rows_; }
@@ -470,6 +478,8 @@ bool Terminal::Impl::createWindow(HWND parent, HWND notify, int sid) {
                                 0, 0, 24, 24, hwnd_, (HMENU)(INT_PTR)30003, g_hInst, nullptr);
     findClose_ = CreateWindowExW(0, L"BUTTON", L"×", WS_CHILD | BS_PUSHBUTTON | WS_TABSTOP,
                                 0, 0, 24, 24, hwnd_, (HMENU)(INT_PTR)30004, g_hInst, nullptr);
+    findCount_ = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | SS_LEFT | SS_CENTERIMAGE,
+                                0, 0, 56, 24, hwnd_, (HMENU)(INT_PTR)30005, g_hInst, nullptr);
     if (findEdit_) SetWindowSubclass(findEdit_, FindEditSubclass, 10, (DWORD_PTR)this);
     cols_ = 80;
     rows_ = 24;
@@ -516,6 +526,41 @@ LRESULT CALLBACK Terminal::Impl::StaticWndProc(HWND hwnd, UINT msg, WPARAM wPara
 // Feed / Resize / Scroll / Title
 // ===========================================================================
 void Terminal::Impl::sniffOsc(const std::string& data) {
+    auto finish = [&]() {
+        if ((oscBuf_.rfind("0;", 0) == 0 || oscBuf_.rfind("2;", 0) == 0) && onTitle_) {
+            onTitle_(Utf8ToWide(oscBuf_.substr(2)));
+        } else if (oscBuf_.rfind("7;", 0) == 0 && onCwd_) {
+            std::string rest = oscBuf_.substr(2);
+            if (rest.rfind("file://", 0) == 0) {
+                rest = rest.substr(7);
+                size_t slash = rest.find('/');
+                if (slash != std::string::npos) {
+                    std::string path = rest.substr(slash);
+                    std::string dec;
+                    for (size_t i = 0; i < path.size(); ++i) {
+                        if (path[i] == '%' && i + 2 < path.size()) {
+                            auto hv = [](char c) -> int {
+                                if (c >= '0' && c <= '9') return c - '0';
+                                if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                                if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+                                return -1;
+                            };
+                            int a = hv(path[i + 1]), b = hv(path[i + 2]);
+                            if (a >= 0 && b >= 0) {
+                                dec.push_back((char)((a << 4) | b));
+                                i += 2;
+                                continue;
+                            }
+                        }
+                        dec.push_back(path[i]);
+                    }
+                    if (!dec.empty()) onCwd_(dec);
+                }
+            }
+        }
+        oscBuf_.clear();
+        oscState_ = 0;
+    };
     for (unsigned char b : data) {
         if (oscState_ == 0) {
             if (b == 0x1B) oscState_ = 1;
@@ -524,24 +569,15 @@ void Terminal::Impl::sniffOsc(const std::string& data) {
             else oscState_ = 0;
         } else if (oscState_ == 2) {
             if (b == 0x07) {
-                if ((oscBuf_.rfind("0;", 0) == 0 || oscBuf_.rfind("2;", 0) == 0) && onTitle_) {
-                    onTitle_(Utf8ToWide(oscBuf_.substr(2)));
-                }
-                oscBuf_.clear();
-                oscState_ = 0;
+                finish();
             } else if (b == 0x1B) {
                 oscState_ = 3;
-            } else if (oscBuf_.size() < 512) {
+            } else if (oscBuf_.size() < 2048) {
                 oscBuf_.push_back((char)b);
             }
         } else if (oscState_ == 3) {
-            if (b == '\\') {
-                if ((oscBuf_.rfind("0;", 0) == 0 || oscBuf_.rfind("2;", 0) == 0) && onTitle_) {
-                    onTitle_(Utf8ToWide(oscBuf_.substr(2)));
-                }
-            }
-            oscBuf_.clear();
-            oscState_ = 0;
+            if (b == '\\') finish();
+            else { oscBuf_.clear(); oscState_ = 0; }
         }
     }
 }
@@ -901,6 +937,10 @@ void Terminal::Impl::pasteFromClipboard() {
         CloseClipboard();
     }
     if (text.empty()) return;
+    if (confirmMultiLinePaste_ && (text.find(L'\n') != std::wstring::npos || text.find(L'\r') != std::wstring::npos)) {
+        if (MessageBoxW(hwnd_, Tr(L"剪贴板内容包含多行，是否仍然粘贴？", L"The clipboard contains multiple lines. Paste anyway?"),
+                        L"KubaTerm", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    }
     std::string utf8 = WideToUtf8(text);
     gvt::ModeConfig mc{gvt::ModeBracketedPaste, 0};
     vt_->terminal_get(term_, gvt::TerminalDataMode, &mc);
@@ -936,6 +976,16 @@ bool Terminal::Impl::findText(const std::wstring& text, bool findNext, bool back
     int selRc = backward ? vt_->search_select_prev(search_) : vt_->search_select_next(search_);
     bool ok = (selRc == gvt::Success &&
                vt_->search_get(search_, gvt::SearchDataSelectedMatch, &match) == gvt::Success);
+    size_t totalMatches = 0, selIndex = 0;
+    if (vt_->search_get(search_, gvt::SearchDataTotalMatches, &totalMatches) == gvt::Success && totalMatches > 0) {
+        if (vt_->search_get(search_, gvt::SearchDataSelectedIndex, &selIndex) == gvt::Success)
+            findStatus_ = std::to_wstring(selIndex + 1) + L"/" + std::to_wstring(totalMatches);
+        else
+            findStatus_ = L"/" + std::to_wstring(totalMatches);
+    } else {
+        findStatus_ = L"0/0";
+    }
+    if (findCount_) SetWindowTextW(findCount_, findStatus_.c_str());
     vt_->terminal_set(term_, gvt::TerminalOptSelection, ok ? &match : nullptr);
     updateScrollbar();
     invalidateAll();
@@ -968,14 +1018,16 @@ void Terminal::Impl::layoutFindBar() {
     if (!hwnd_ || !findEdit_ || !findVisible_) return;
     RECT rc{};
     GetClientRect(hwnd_, &rc);
-    int w = std::min(380, std::max(200, (int)rc.right - 24));
+    int w = std::min(460, std::max(240, (int)rc.right - 24));
     int h = 26;
     int x = rc.right - w - 10;
     int y = 6;
     int bw = 26;
-    int editW = std::max(60, w - 3 * bw - 8);
+    int countW = 56;
+    int editW = std::max(60, w - 3 * bw - 8 - countW);
     MoveWindow(findEdit_, x, y, editW, h, TRUE);
     int bx = x + editW + 4;
+    if (findCount_) { MoveWindow(findCount_, bx, y, countW, h, TRUE); bx += countW; }
     MoveWindow(findPrev_, bx, y, bw, h, TRUE); bx += bw;
     MoveWindow(findNext_, bx, y, bw, h, TRUE); bx += bw;
     MoveWindow(findClose_, bx, y, bw, h, TRUE);
@@ -992,6 +1044,7 @@ void Terminal::Impl::showFindBar() {
     ShowWindow(findPrev_, SW_SHOW);
     ShowWindow(findNext_, SW_SHOW);
     ShowWindow(findClose_, SW_SHOW);
+    if (findCount_) { SetWindowTextW(findCount_, findStatus_.c_str()); ShowWindow(findCount_, SW_SHOW); }
     SetFocus(findEdit_);
 }
 
@@ -1002,12 +1055,21 @@ void Terminal::Impl::hideFindBar() {
     ShowWindow(findPrev_, SW_HIDE);
     ShowWindow(findNext_, SW_HIDE);
     ShowWindow(findClose_, SW_HIDE);
+    if (findCount_) ShowWindow(findCount_, SW_HIDE);
     if (hwnd_) SetFocus(hwnd_);
     invalidateAll();
 }
 
 bool Terminal::Impl::startLogging(const std::wstring& path) {
     stopLogging();
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) {
+        uint64_t sz = ((uint64_t)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+        if (sz >= (uint64_t)std::max(1, logMaxMB_) * 1024ULL * 1024ULL) {
+            std::wstring rotated = path + L".1";
+            MoveFileExW(path.c_str(), rotated.c_str(), MOVEFILE_REPLACE_EXISTING);
+        }
+    }
     if (_wfopen_s(&logFile_, path.c_str(), L"ab") != 0 || !logFile_) return false;
     logEscState_ = 0;
     logLine_.clear();

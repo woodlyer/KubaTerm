@@ -38,6 +38,8 @@ struct SftpPanel::Impl {
     HWND queueList_ = nullptr;
     HWND btnRetry_ = nullptr;
     HWND btnClearDone_ = nullptr;
+    HWND btnPause_ = nullptr;
+    HWND filterEdit_ = nullptr;
     HWND statusLabel_ = nullptr;
     HWND tooltip_ = nullptr;
     HFONT font_ = nullptr;
@@ -61,6 +63,11 @@ struct SftpPanel::Impl {
     std::wstring localPath_;
     std::vector<LocalFileEntry> localEntries_;
     std::vector<SftpTransferView> transfers_;
+    std::wstring filterText_;
+    int sortCol_ = 0;
+    bool sortAsc_ = true;
+    bool showHidden_ = false;
+    bool pausedUi_ = false;
 
     SftpPanel* owner_ = nullptr;
 
@@ -91,6 +98,8 @@ struct SftpPanel::Impl {
     void showRemoteContextMenu(int screenX, int screenY);
     void showLocalContextMenu(int screenX, int screenY);
     void showQueueContextMenu(int screenX, int screenY);
+    void doProperties();
+    void doCopyFilesToClipboard();
     void refreshQueueList();
     void updateVisibility();
     std::vector<SftpEntry> selectedEntries() const;
@@ -173,6 +182,10 @@ void SftpPanel::setTransfers(const std::vector<SftpTransferView>& items) {
     impl_->transfers_ = items;
     impl_->refreshQueueList();
 }
+void SftpPanel::setPaused(bool paused) {
+    impl_->pausedUi_ = paused;
+    if (impl_->btnPause_) SetWindowTextW(impl_->btnPause_, paused ? Tr(L"继续", L"Resume") : Tr(L"暂停", L"Pause"));
+}
 void SftpPanel::setLocalPaneVisible(bool) {
     impl_->showLocal_ = false;
     impl_->updateVisibility();
@@ -180,10 +193,12 @@ void SftpPanel::setLocalPaneVisible(bool) {
 }
 void SftpPanel::refreshLocalization() {
     if (!impl_->hwnd_) return;
-    SetWindowTextW(impl_->title_, Tr(L"SSH 浏览器 (SFTP)", L"SSH browser (SFTP)"));
+    SetWindowTextW(impl_->title_, Tr(L"SFTP", L"SFTP"));
     SetWindowTextW(impl_->queueHeader_, Tr(L"传输队列", L"Transfers"));
     SetWindowTextW(impl_->btnRetry_, Tr(L"重试", L"Retry"));
     SetWindowTextW(impl_->btnClearDone_, Tr(L"清除", L"Clear"));
+    SetWindowTextW(impl_->btnPause_, impl_->pausedUi_ ? Tr(L"继续", L"Resume") : Tr(L"暂停", L"Pause"));
+    if (impl_->filterEdit_) SendMessageW(impl_->filterEdit_, EM_SETCUEBANNER, TRUE, (LPARAM)Tr(L"过滤当前目录...", L"Filter current folder..."));
     auto setCol = [&](HWND lv, int i, const wchar_t* text) {
         if (!lv) return;
         LVCOLUMNW col{};
@@ -390,7 +405,9 @@ LRESULT SftpPanel::Impl::handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                                     OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                                     DEFAULT_PITCH | FF_SWISS, L"Segoe UI Symbol");
             if (!iconFont_) iconFont_ = font_;
-            title_ = MakeControl(L"STATIC", L"SSH browser (SFTP)", SS_LEFT | SS_CENTERIMAGE, 0, hwnd, IDC_SFTP_TITLE, font_);
+            title_ = MakeControl(L"STATIC", L"SFTP", SS_LEFT | SS_CENTERIMAGE, 0, hwnd, IDC_SFTP_TITLE, font_);
+            filterEdit_ = MakeControl(L"EDIT", L"", ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, hwnd, IDC_SFTP_FILTER, font_);
+            SendMessageW(filterEdit_, EM_SETCUEBANNER, TRUE, (LPARAM)Tr(L"过滤当前目录...", L"Filter current folder..."));
             pathEdit_ = MakeControl(L"EDIT", L"", ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, hwnd, IDC_SFTP_PATH, font_);
             SetWindowSubclass(pathEdit_, PathEditSubclass, 1, (DWORD_PTR)this);
 
@@ -479,6 +496,7 @@ LRESULT SftpPanel::Impl::handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             queueHeader_ = MakeControl(L"STATIC", Tr(L"传输队列", L"Transfers"), SS_LEFT | SS_CENTERIMAGE, 0, hwnd, IDC_SFTP_QUEUE_TITLE, font_);
             btnRetry_ = MakeControl(L"BUTTON", Tr(L"重试", L"Retry"), BS_PUSHBUTTON | WS_TABSTOP, 0, hwnd, IDC_SFTP_RETRY, font_);
             btnClearDone_ = MakeControl(L"BUTTON", Tr(L"清除", L"Clear"), BS_PUSHBUTTON | WS_TABSTOP, 0, hwnd, IDC_SFTP_CLEAR_DONE, font_);
+            btnPause_ = MakeControl(L"BUTTON", Tr(L"暂停", L"Pause"), BS_PUSHBUTTON | WS_TABSTOP, 0, hwnd, IDC_SFTP_PAUSE, font_);
             queueList_ = MakeControl(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SHOWSELALWAYS | WS_TABSTOP,
                                      WS_EX_CLIENTEDGE, hwnd, IDC_SFTP_QUEUE_LIST, font_);
             SetWindowSubclass(queueList_, QueueListSubclass, 13, (DWORD_PTR)this);
@@ -517,6 +535,17 @@ LRESULT SftpPanel::Impl::handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             int id = LOWORD(wParam);
             int code = HIWORD(wParam);
             if (id == IDC_SFTP_PATH && code == EN_CHANGE) return 0;
+            if (id == IDC_SFTP_FILTER && code == EN_CHANGE) {
+                wchar_t buf[256]; buf[0] = 0;
+                if (filterEdit_) GetWindowTextW(filterEdit_, buf, 256);
+                filterText_ = buf;
+                refreshList();
+                return 0;
+            }
+            if (id == IDC_SFTP_PAUSE) {
+                if (owner_ && owner_->onPauseToggle) owner_->onPauseToggle();
+                return 0;
+            }
             if (id == IDC_SFTP_UP) {
                 if (!path_.empty()) navigate(RemoteDirName(path_));
                 return 0;
@@ -577,6 +606,15 @@ LRESULT SftpPanel::Impl::handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                         return 0;
                     }
                 }
+                if (nm->code == LVN_COLUMNCLICK) {
+                    auto* cc = (NMLISTVIEW*)lParam;
+                    if (cc->iSubItem >= 0 && cc->iSubItem < 6) {
+                        if (sortCol_ == cc->iSubItem) sortAsc_ = !sortAsc_;
+                        else { sortCol_ = cc->iSubItem; sortAsc_ = true; }
+                        refreshList();
+                    }
+                    return 0;
+                }
             }
             break;
         }
@@ -605,7 +643,8 @@ void SftpPanel::Impl::layout() {
     int H = rc.bottom - rc.top;
     int m = 4;
     int y = 4;
-    MoveWindow(title_, m + 2, y, std::max(60, W - 2 * m - 2), 18, TRUE);
+    MoveWindow(title_, m + 2, y, 38, 18, TRUE);
+    MoveWindow(filterEdit_, m + 42, y - 2, std::max(40, W - 2 * m - 42), 22, TRUE);
     y += 22;
     int x = m;
     const int bw = 24;
@@ -644,11 +683,13 @@ void SftpPanel::Impl::layout() {
         MoveWindow(localList_, m, y, std::max(50, W - 2 * m), localH, TRUE);
         y += localH + 2;
     }
-    MoveWindow(queueHeader_, m, y, std::max(30, W - 2 * m - 100), 18, TRUE);
+    MoveWindow(queueHeader_, m, y, std::max(30, W - 2 * m - 140), 18, TRUE);
     int right = W - m;
     MoveWindow(btnClearDone_, right - 42, y, 42, 18, TRUE);
     right -= 44;
     MoveWindow(btnRetry_, right - 42, y, 42, 18, TRUE);
+    right -= 44;
+    MoveWindow(btnPause_, right - 42, y, 42, 18, TRUE);
     y += 20;
     int qListH = std::max(32, H - y - statusH - 4);
     MoveWindow(queueList_, m, y, std::max(50, W - 2 * m), qListH, TRUE);
@@ -674,6 +715,8 @@ void SftpPanel::Impl::updateControls() {
     bool hasQueue = !transfers_.empty();
     if (btnRetry_) EnableWindow(btnRetry_, hasQueue);
     if (btnClearDone_) EnableWindow(btnClearDone_, hasQueue);
+    if (btnPause_) EnableWindow(btnPause_, connected_ && busy_);
+    if (filterEdit_) EnableWindow(filterEdit_, TRUE);
 }
 
 void SftpPanel::Impl::refreshList() {
@@ -690,15 +733,43 @@ void SftpPanel::Impl::refreshList() {
         up.lParam = (LPARAM)-1;
         SendMessageW(list_, LVM_INSERTITEMW, 0, (LPARAM)&up);
     }
+    std::string flt = ToLowerA(WideToUtf8(filterText_));
+    bool showHidden = showHidden_ || (!flt.empty() && flt[0] == '.');
+    std::vector<size_t> idxs;
     for (size_t i = 0; i < entries_.size(); ++i) {
-        const SftpEntry& e = entries_[i];
+        const auto& e = entries_[i];
+        if (!showHidden && !e.name.empty() && e.name[0] == '.') continue;
+        if (!flt.empty() && ToLowerA(e.name).find(flt) == std::string::npos) continue;
+        idxs.push_back(i);
+    }
+    auto strFor = [&](const SftpEntry& e) -> std::string {
+        switch (sortCol_) {
+            case 3: return ToLowerA(e.owner);
+            case 4: return ToLowerA(e.group);
+            case 5: return ToLowerA(e.access);
+            default: return ToLowerA(e.name);
+        }
+    };
+    std::sort(idxs.begin(), idxs.end(), [&](size_t ia, size_t ib) {
+        const auto& a = entries_[ia];
+        const auto& b = entries_[ib];
+        if (a.isDir != b.isDir) return a.isDir > b.isDir;
+        int cmp = 0;
+        if (sortCol_ == 1) cmp = (a.size < b.size) ? -1 : (a.size > b.size ? 1 : 0);
+        else if (sortCol_ == 2) cmp = (a.mtime < b.mtime) ? -1 : (a.mtime > b.mtime ? 1 : 0);
+        else cmp = strFor(a).compare(strFor(b));
+        if (cmp == 0) cmp = ToLowerA(a.name).compare(ToLowerA(b.name));
+        return sortAsc_ ? cmp < 0 : cmp > 0;
+    });
+    for (size_t di : idxs) {
+        const SftpEntry& e = entries_[di];
         std::wstring name = Utf8ToWide(e.name);
         LVITEMW item{};
         item.mask = LVIF_TEXT | LVIF_IMAGE | LVIF_PARAM;
         item.iItem = itemIdx++;
         item.pszText = name.data();
         item.iImage = e.isDir ? folderIcon_ : fileIcon_;
-        item.lParam = (LPARAM)i;
+        item.lParam = (LPARAM)di;
         int row = (int)SendMessageW(list_, LVM_INSERTITEMW, 0, (LPARAM)&item);
         if (row >= 0) {
             if (!e.isDir) {
@@ -707,18 +778,9 @@ void SftpPanel::Impl::refreshList() {
             }
             std::wstring tm = FormatTime(e.mtime);
             ListView_SetItemText(list_, row, 2, tm.data());
-            if (!e.owner.empty()) {
-                std::wstring ow = Utf8ToWide(e.owner);
-                ListView_SetItemText(list_, row, 3, ow.data());
-            }
-            if (!e.group.empty()) {
-                std::wstring gr = Utf8ToWide(e.group);
-                ListView_SetItemText(list_, row, 4, gr.data());
-            }
-            if (!e.access.empty()) {
-                std::wstring ac = Utf8ToWide(e.access);
-                ListView_SetItemText(list_, row, 5, ac.data());
-            }
+            if (!e.owner.empty()) { std::wstring ow = Utf8ToWide(e.owner); ListView_SetItemText(list_, row, 3, ow.data()); }
+            if (!e.group.empty()) { std::wstring gr = Utf8ToWide(e.group); ListView_SetItemText(list_, row, 4, gr.data()); }
+            if (!e.access.empty()) { std::wstring ac = Utf8ToWide(e.access); ListView_SetItemText(list_, row, 5, ac.data()); }
         }
     }
     SendMessageW(list_, WM_SETREDRAW, TRUE, 0);
@@ -1050,16 +1112,21 @@ void SftpPanel::Impl::showRemoteContextMenu(int screenX, int screenY) {
     auto sel = selectedEntries();
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
-    AppendMenuW(menu, MF_STRING | (sel.empty() ? MF_GRAYED : MF_ENABLED), 1,
-                selected_entries_open_text());
+    AppendMenuW(menu, MF_STRING | (sel.empty() ? MF_GRAYED : MF_ENABLED), 1, selected_entries_open_text());
     bool canEdit = (sel.size() == 1 && !sel[0].isDir);
     AppendMenuW(menu, MF_STRING | (canEdit ? MF_ENABLED : MF_GRAYED), 2, Tr(L"编辑远程文件", L"Edit remote file"));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (sel.size() == 1 ? MF_ENABLED : MF_GRAYED), 3, Tr(L"重命名", L"Rename"));
     AppendMenuW(menu, MF_STRING | (sel.empty() ? MF_GRAYED : MF_ENABLED), 4, Tr(L"删除", L"Delete"));
+    AppendMenuW(menu, MF_STRING | (sel.size() == 1 ? MF_ENABLED : MF_GRAYED), 5, Tr(L"属性/权限...", L"Properties / Permissions..."));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, 5, Tr(L"刷新", L"Refresh"));
     AppendMenuW(menu, MF_STRING, 6, Tr(L"复制路径", L"Copy path"));
+    bool hasFiles = false;
+    for (auto& e : sel) if (!e.isDir) hasFiles = true;
+    AppendMenuW(menu, MF_STRING | (hasFiles ? MF_ENABLED : MF_GRAYED), 7, Tr(L"下载并复制到剪贴板（可粘贴到资源管理器）", L"Download && copy to clipboard (paste into Explorer)"));
+    AppendMenuW(menu, MF_STRING | (showHidden_ ? MF_CHECKED : MF_UNCHECKED), 8, Tr(L"显示隐藏文件", L"Show hidden files"));
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, 9, Tr(L"刷新", L"Refresh"));
     SetForegroundWindow(hwnd_);
     int cmd = (int)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screenX, screenY, 0, hwnd_, nullptr);
     DestroyMenu(menu);
@@ -1074,7 +1141,7 @@ void SftpPanel::Impl::showRemoteContextMenu(int screenX, int screenY) {
     } else if (cmd == 4) {
         doDelete();
     } else if (cmd == 5) {
-        if (owner_ && owner_->onNavigate) owner_->onNavigate(path_);
+        doProperties();
     } else if (cmd == 6) {
         std::wstring paths;
         for (auto& e : sel) {
@@ -1082,7 +1149,40 @@ void SftpPanel::Impl::showRemoteContextMenu(int screenX, int screenY) {
             paths += Utf8ToWide(RemoteJoin(path_, e.name));
         }
         CopyToClipboardText(hwnd_, paths);
+    } else if (cmd == 7) {
+        doCopyFilesToClipboard();
+    } else if (cmd == 8) {
+        showHidden_ = !showHidden_;
+        refreshList();
+    } else if (cmd == 9) {
+        if (owner_ && owner_->onNavigate) owner_->onNavigate(path_);
     }
+}
+
+void SftpPanel::Impl::doProperties() {
+    auto sel = selectedEntries();
+    if (sel.size() != 1) {
+        if (statusLabel_) SetWindowTextW(statusLabel_, Tr(L"请选择一个文件或文件夹。", L"Select one file or folder."));
+        return;
+    }
+    uint32_t mode = 0;
+    if (ShowSftpPropertiesDialog(hwnd_, sel[0], mode)) {
+        std::string remote = RemoteJoin(path_, sel[0].name);
+        if (owner_ && owner_->onSetPermissions) owner_->onSetPermissions(remote, mode);
+    }
+}
+
+void SftpPanel::Impl::doCopyFilesToClipboard() {
+    auto sel = selectedEntries();
+    std::vector<std::string> remotes;
+    for (auto& e : sel) {
+        if (!e.isDir) remotes.push_back(RemoteJoin(path_, e.name));
+    }
+    if (remotes.empty()) {
+        if (statusLabel_) SetWindowTextW(statusLabel_, Tr(L"请选择要下载的文件。", L"Select files to download."));
+        return;
+    }
+    if (owner_ && owner_->onCopyFilesToClipboard) owner_->onCopyFilesToClipboard(remotes);
 }
 
 const wchar_t* SftpPanel::Impl::selected_entries_open_text() const {

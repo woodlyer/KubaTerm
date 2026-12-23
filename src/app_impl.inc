@@ -420,6 +420,10 @@ void App::Impl::OnShellData(ShellDataMsg* msg) {
     Session* s = FindSession(msg->sessionId);
     if (!s || !s->shell || !s->term) return;
     s->term->feed(msg->data);
+    if (!IsActive(s) && !s->hasActivity) {
+        s->hasActivity = true;
+        UpdateTabBar();
+    }
 }
 
 void App::Impl::OnSftpResult(SftpResult* r) {
@@ -490,12 +494,23 @@ void App::Impl::OnSftpResult(SftpResult* r) {
                     item->detail = Utf8ToWide(r->message);
                 }
             }
+            auto cit = clipDownloads_.find(r->jobId);
+            if (cit != clipDownloads_.end()) {
+                if (r->ok) clipDone_.push_back(cit->second.local);
+                clipDownloads_.erase(cit);
+                if (clipDownloads_.empty()) FinishClipboardIfReady();
+            }
             auto pit = pendingEdits_.find(r->jobId);
             if (pit != pendingEdits_.end()) {
                 if (r->ok) {
                     PendingEdit pe = pit->second;
                     pendingEdits_.erase(pit);
-                    ShellExecuteW(nullptr, L"open", pe.local.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    if (!config.externalEditor.empty()) {
+                        std::wstring args = L"\"" + pe.local + L"\"";
+                        ShellExecuteW(nullptr, L"open", config.externalEditor.c_str(), args.c_str(), nullptr, SW_SHOWNORMAL);
+                    } else {
+                        ShellExecuteW(nullptr, L"open", pe.local.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    }
                     EditWatch w;
                     w.sessionId = pe.sessionId;
                     w.remote = pe.remote;
@@ -527,6 +542,7 @@ void App::Impl::OnSftpResult(SftpResult* r) {
                 s->sf.status = std::wstring(Tr(L"错误：", L"Error: ")) + Utf8ToWide(r->message);
             }
             s->sf.busy = (s->sftpPending > 0);
+            if (!s->sf.busy) s->sf.paused = false;
             UpdateTransfersPanel(s);
             break;
         }
@@ -601,7 +617,72 @@ void App::Impl::UpdateSavedMenu() {
     EnableMenuItem(sm, IDM_SESSION_RECONNECT, MF_BYCOMMAND | (a ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(sm, IDM_SESSION_CLOSE, MF_BYCOMMAND | (a ? MF_ENABLED : MF_GRAYED));
     HMENU view = GetSubMenu(root, 2);
-    if (view) CheckMenuItem(view, IDM_VIEW_SFTP, MF_BYCOMMAND | (showSftp_ ? MF_CHECKED : MF_UNCHECKED));
+    if (view) {
+        CheckMenuItem(view, IDM_VIEW_SFTP, MF_BYCOMMAND | (showSftp_ ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(view, IDM_VIEW_BROADCAST, MF_BYCOMMAND | (broadcast_ ? MF_CHECKED : MF_UNCHECKED));
+    }
+}
+
+void App::Impl::DownloadFilesToClipboard(Session* s, const std::vector<std::string>& remotes) {
+    if (!s || !s->sftp || !s->sf.connected || remotes.empty()) return;
+    wchar_t tmp[MAX_PATH];
+    DWORD n = GetTempPathW(MAX_PATH, tmp);
+    std::wstring base = (n > 0 && n < MAX_PATH) ? std::wstring(tmp) : ExeDir();
+    std::wstring dir = JoinPathW(base, L"KubaTerm_clip");
+    SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+    clipDone_.clear();
+    for (const auto& remote : remotes) {
+        std::wstring name = Utf8ToWide(RemoteBaseName(remote));
+        if (name.empty()) continue;
+        std::wstring local = JoinPathW(dir, name);
+        int jobId = s->sftp->download(remote, local);
+        s->sftpPending++;
+        s->sf.busy = true;
+        clipDownloads_[jobId] = ClipboardDl{s->id, local};
+        AddTransferItem(s, jobId, 1, std::wstring(Tr(L"剪贴板下载 ", L"Clipboard download ")) + name,
+                        local, remote);
+    }
+    s->sf.status = Tr(L"正在下载文件到剪贴板...", L"Downloading files for clipboard...");
+    if (IsActive(s)) UpdateSftpPanelForActive();
+    UpdateStatusBar();
+}
+
+void App::Impl::FinishClipboardIfReady() {
+    if (clipDone_.empty()) return;
+    size_t bytes = sizeof(DROPFILES);
+    for (const auto& p : clipDone_) bytes += (p.size() + 1) * sizeof(wchar_t);
+    bytes += sizeof(wchar_t);
+    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes);
+    if (h) {
+        auto* df = (DROPFILES*)GlobalLock(h);
+        if (df) {
+            df->pFiles = sizeof(DROPFILES);
+            df->fWide = TRUE;
+            wchar_t* dst = reinterpret_cast<wchar_t*>(reinterpret_cast<BYTE*>(df) + sizeof(DROPFILES));
+            for (const auto& p : clipDone_) {
+                memcpy(dst, p.c_str(), (p.size() + 1) * sizeof(wchar_t));
+                dst += p.size() + 1;
+            }
+            *dst = 0;
+            GlobalUnlock(h);
+            if (OpenClipboard(hwnd_)) {
+                EmptyClipboard();
+                SetClipboardData(CF_HDROP, h);
+                CloseClipboard();
+            } else {
+                GlobalFree(h);
+            }
+        } else {
+            GlobalFree(h);
+        }
+    }
+    clipDone_.clear();
+    Session* s = ActiveSession();
+    if (s) {
+        s->sf.status = Tr(L"文件已下载并复制到剪贴板，可粘贴到资源管理器。", L"Files copied to clipboard; paste into Explorer.");
+        if (IsActive(s)) UpdateSftpPanelForActive();
+        UpdateStatusBar();
+    }
 }
 
 void App::Impl::ExecuteMenuCommand(int id) {
@@ -695,6 +776,15 @@ void App::Impl::ExecuteMenuCommand(int id) {
                 InvalidateRect(hwnd_, nullptr, TRUE);
                 Layout();
             }
+            break;
+        case IDM_TOOLS_KNOWNHOSTS:
+            ShowKnownHostsDialog(hwnd_, config);
+            break;
+        case IDM_VIEW_BROADCAST:
+            broadcast_ = !broadcast_;
+            if (s && s->term) s->term->appendSystem(broadcast_ ? Tr(L"已开启多标签广播输入。", L"Broadcast input to all tabs enabled.")
+                                                              : Tr(L"已关闭多标签广播输入。", L"Broadcast input disabled."));
+            UpdateSavedMenu();
             break;
         case IDM_HELP_ABOUT:
             ShowAboutDialog(hwnd_);

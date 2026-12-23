@@ -8,6 +8,8 @@
 #define IDD_ABOUT 203
 #define IDD_INPUTBOX 204
 #define IDD_CONFLICT 205
+#define IDD_KNOWNHOSTS 206
+#define IDD_PROPS 207
 
 // Menu commands
 #define IDM_SESSION_NEW        40001
@@ -27,9 +29,11 @@
 #define IDM_VIEW_SFTP          40201
 #define IDM_VIEW_FONT_INC      40202
 #define IDM_VIEW_FONT_DEC      40203
+#define IDM_VIEW_BROADCAST     40204
 
 #define IDM_TOOLS_SETTINGS     40301
 #define IDM_TOOLS_TOGGLE_LOG   40302
+#define IDM_TOOLS_KNOWNHOSTS   40303
 #define IDM_HELP_ABOUT         40401
 
 #define IDM_SESSION_SAVED_BASE 41000
@@ -66,6 +70,7 @@
 #define IDC_PROXY_USER     1043
 #define IDC_PROXY_PASS     1044
 #define IDC_LOGSESSION     1045
+#define IDC_SAVESECRETS    1046
 
 // Session dialog static labels / page markers
 #define IDC_STATIC_NAME     1301
@@ -109,6 +114,10 @@
 #define IDC_SET_LOGFOLDER     1112
 #define IDC_SET_BROWSE_LOG    1113
 #define IDC_SET_LOCALPANE     1114
+#define IDC_SET_LOGMAX        1115
+#define IDC_SET_EDITOR        1116
+#define IDC_SET_BROWSE_EDITOR 1117
+#define IDC_SET_CONFIRMPASTE  1118
 
 // Input box controls
 #define IDC_INPUT_PROMPT 1201
@@ -120,6 +129,16 @@
 #define IDC_CONFLICT_SKIP      1403
 #define IDC_CONFLICT_RENAME    1404
 #define IDC_CONFLICT_APPLYALL  1405
+
+// Known hosts dialog controls
+#define IDC_KH_LIST    1501
+#define IDC_KH_DELETE  1502
+#define IDC_KH_COPY    1503
+#define IDC_KH_CLOSE   1504
+
+// SFTP properties dialog
+#define IDC_PROP_INFO  1601
+#define IDC_PROP_MODE  1602
 
 // SFTP panel controls
 #define IDC_SFTP_TITLE    2001
@@ -142,5 +161,7 @@
 #define IDC_SFTP_QUEUE_LIST 2018
 #define IDC_SFTP_RETRY      2019
 #define IDC_SFTP_CLEAR_DONE 2020
+#define IDC_SFTP_FILTER    2021
+#define IDC_SFTP_PAUSE     2022
 
 #define IDR_ACCEL 103

@@ -88,7 +88,8 @@ BEGIN
     PUSHBUTTON "Browse...", IDC_BROWSEKEY, 376, 152, 40, 14
     LTEXT "Passphrase:", IDC_STATIC_PASS, 154, 176, 48, 10
     EDITTEXT IDC_PASSPHRASE, 194, 174, 220, 14, ES_PASSWORD | ES_AUTOHSCROLL
-    LTEXT "Tip: Configure SSH jump host and SOCKS5/HTTP proxy on the Network tab. They apply automatically to both the terminal and SFTP connections.", IDC_BASIC_HINT, 154, 208, 288, 48
+    AUTOCHECKBOX "Save password / passphrase in config (DPAPI encrypted)", IDC_SAVESECRETS, 154, 198, 290, 12
+    LTEXT "Tip: Configure SSH jump host and SOCKS5/HTTP proxy on the Network tab. They apply automatically to both the terminal and SFTP connections.", IDC_BASIC_HINT, 154, 218, 288, 42
 
     GROUPBOX "SSH Jump Host (bastion)", IDC_GROUP_JUMP, 150, 34, 304, 188
     AUTOCHECKBOX "Connect to target through this jump host", IDC_JUMP_EN, 160, 50, 220, 12
@@ -130,7 +131,7 @@ BEGIN
     PUSHBUTTON "Cancel", IDCANCEL, 406, 330, 56, 14
 END
 
-IDD_SETTINGS DIALOGEX 0, 0, 304, 308
+IDD_SETTINGS DIALOGEX 0, 0, 304, 354
 STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "KubaTerm - Settings"
 FONT 9, "MS Shell Dlg"
@@ -144,19 +145,25 @@ BEGIN
     LTEXT "Default backspace:", -1, 12, 81, 64, 10
     COMBOBOX IDC_SET_BACKSPACE, 94, 79, 184, 70, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     LTEXT "Color theme:", -1, 12, 103, 62, 10
-    COMBOBOX IDC_SET_THEME, 94, 101, 184, 90, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    COMBOBOX IDC_SET_THEME, 94, 101, 184, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     LTEXT "Language:", -1, 12, 125, 62, 10
     COMBOBOX IDC_SET_LANG, 94, 123, 184, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     AUTOCHECKBOX "Log terminal output by default", IDC_SET_AUTOLOG, 12, 146, 278, 12
     LTEXT "Log folder:", -1, 12, 168, 52, 10
     EDITTEXT IDC_SET_LOGFOLDER, 78, 166, 174, 14, ES_AUTOHSCROLL
     PUSHBUTTON "Browse...", IDC_SET_BROWSE_LOG, 254, 166, 40, 14
-    AUTOCHECKBOX "Show SFTP panel automatically after connect", IDC_SET_AUTOSFTP, 12, 190, 278, 12
-    AUTOCHECKBOX "Copy selection on mouse release", IDC_SET_COPYONSELECT, 12, 226, 278, 12
-    AUTOCHECKBOX "Right click pastes clipboard", IDC_SET_RIGHTCLICK, 12, 244, 278, 12
-    AUTOCHECKBOX "Confirm before closing connected sessions", IDC_SET_CONFIRMCLOSE, 12, 262, 278, 12
-    DEFPUSHBUTTON "OK", IDOK, 186, 284, 50, 14
-    PUSHBUTTON "Cancel", IDCANCEL, 242, 284, 50, 14
+    LTEXT "Max log size (MB):", -1, 12, 188, 62, 10
+    EDITTEXT IDC_SET_LOGMAX, 78, 186, 44, 14, ES_NUMBER
+    LTEXT "External editor:", -1, 12, 210, 60, 10
+    EDITTEXT IDC_SET_EDITOR, 78, 208, 174, 14, ES_AUTOHSCROLL
+    PUSHBUTTON "Browse...", IDC_SET_BROWSE_EDITOR, 254, 208, 40, 14
+    AUTOCHECKBOX "Show SFTP panel automatically after connect", IDC_SET_AUTOSFTP, 12, 232, 278, 12
+    AUTOCHECKBOX "Copy selection on mouse release", IDC_SET_COPYONSELECT, 12, 250, 278, 12
+    AUTOCHECKBOX "Right click pastes clipboard (Shift+right click opens menu)", IDC_SET_RIGHTCLICK, 12, 268, 278, 12
+    AUTOCHECKBOX "Confirm before closing connected sessions", IDC_SET_CONFIRMCLOSE, 12, 286, 278, 12
+    AUTOCHECKBOX "Confirm before pasting multiple lines", IDC_SET_CONFIRMPASTE, 12, 304, 278, 12
+    DEFPUSHBUTTON "OK", IDOK, 186, 330, 50, 14
+    PUSHBUTTON "Cancel", IDCANCEL, 242, 330, 50, 14
 END
 
 IDD_ABOUT DIALOGEX 0, 0, 250, 132
@@ -193,4 +200,28 @@ BEGIN
     AUTOCHECKBOX "Apply to all remaining files", IDC_CONFLICT_APPLYALL, 12, 100, 180, 12
     DEFPUSHBUTTON "OK", IDOK, 194, 99, 52, 14
     PUSHBUTTON "Cancel", IDCANCEL, 250, 99, 48, 14
+END
+
+IDD_KNOWNHOSTS DIALOGEX 0, 0, 360, 250
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "KubaTerm - Known Host Keys"
+FONT 9, "MS Shell Dlg"
+BEGIN
+    LTEXT "Trusted SSH host keys (SHA256 fingerprints):", -1, 12, 10, 300, 10
+    LISTBOX IDC_KH_LIST, 12, 24, 336, 186, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON "Delete selected", IDC_KH_DELETE, 12, 218, 74, 14
+    PUSHBUTTON "Copy fingerprint", IDC_KH_COPY, 90, 218, 74, 14
+    DEFPUSHBUTTON "Close", IDC_KH_CLOSE, 298, 218, 50, 14
+END
+
+IDD_PROPS DIALOGEX 0, 0, 300, 180
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "KubaTerm - Remote File Properties"
+FONT 9, "MS Shell Dlg"
+BEGIN
+    LTEXT "", IDC_PROP_INFO, 12, 10, 276, 92
+    LTEXT "Permissions (octal, e.g. 644 or 755):", -1, 12, 112, 150, 10
+    EDITTEXT IDC_PROP_MODE, 168, 110, 60, 14, ES_AUTOHSCROLL | ES_NUMBER
+    DEFPUSHBUTTON "OK", IDOK, 184, 150, 50, 14
+    PUSHBUTTON "Cancel", IDCANCEL, 240, 150, 48, 14
 END

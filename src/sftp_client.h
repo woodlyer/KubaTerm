@@ -44,19 +44,24 @@ public:
     int mkdir(const std::string& path);
     int remove(const std::string& path, bool isDir);
     int rename(const std::string& oldPath, const std::string& newPath);
+    int setPermissions(const std::string& path, uint32_t perms);
     void cancel();
+    void pause();
+    void resume();
+    bool isPaused() const { return paused_.load(); }
 
     bool isRunning() const { return running_.load(); }
 
 private:
     struct Job {
-        enum Type { List, Download, DownloadDir, Upload, Mkdir, Remove, Rename } type;
+        enum Type { List, Download, DownloadDir, Upload, Mkdir, Remove, Rename, SetPerm } type;
         int id = 0;
         int conflictMode = -1; // -1 ask, 0 overwrite, 1 skip, 2 auto rename
         std::string remote;
         std::string remote2;
         std::wstring local;
         bool isDir = false;
+        uint32_t mode = 0;
     };
 
     void run();
@@ -69,6 +74,7 @@ private:
     std::thread thread_;
     std::atomic<bool> running_{false};
     std::atomic<bool> cancelRequested_{false};
+    std::atomic<bool> paused_{false};
     std::mutex qmutex_;
     std::condition_variable qcv_;
     std::deque<Job> queue_;
