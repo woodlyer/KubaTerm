@@ -1,20 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
   <defs>
-    <linearGradient id="bg" x1="20" y1="8" x2="236" y2="252" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#40ceff"/>
-      <stop offset="1" stop-color="#0856e8"/>
+    <linearGradient id="bgS3" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#16A34A"/>
+      <stop offset="100%" stop-color="#064E3B"/>
     </linearGradient>
   </defs>
-  <!-- Vivid rounded tile so the icon stands out on dark and light taskbars -->
-  <rect x="4" y="4" width="248" height="248" rx="58" fill="url(#bg)"/>
-  <rect x="10" y="10" width="236" height="236" rx="52" fill="none" stroke="#ffffff" stroke-opacity="0.27" stroke-width="6"/>
-  <rect x="4" y="4" width="248" height="248" rx="58" fill="none" stroke="#042a84" stroke-opacity="0.78" stroke-width="4"/>
-  <!-- Bold white K -->
-  <g fill="none" stroke="#ffffff" stroke-width="34" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M78 62 V174"/>
-    <path d="M94 126 L182 64"/>
-    <path d="M96 126 L184 174"/>
-  </g>
-  <!-- Amber terminal cursor underline: K_ -->
-  <rect x="60" y="212" width="136" height="20" rx="10" fill="#ffcc33" stroke="#a05200" stroke-opacity="0.82" stroke-width="3"/>
+  <!-- Vibrant Koopa-emerald rounded square (super visible on both dark & light Windows taskbars!) -->
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#bgS3)"/>
+  <!-- Subtle dark inner terminal screen -->
+  <rect x="26" y="40" width="204" height="190" rx="38" fill="#0F172A"/>
+  <!-- 3 tiny iconic Koopa spikes crowning the top edge -->
+  <polygon points="108,42 128,12 148,42" fill="#F97316"/>
+  <polygon points="56,48 44,18 82,42" fill="#FFFBEB"/>
+  <polygon points="200,48 212,18 174,42" fill="#FFFBEB"/>
+  <!-- Ultra-bold crisp white K + glowing amber _ cursor -->
+  <path d="M 66 80 L 66 190 M 136 80 L 76 135 L 140 190" fill="none" stroke="#FFFFFF" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="154" y1="190" x2="198" y2="190" stroke="#FBBF24" stroke-width="24" stroke-linecap="round"/>
 </svg>
