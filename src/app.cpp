@@ -430,8 +430,8 @@ void App::Impl::Layout() {
 
     int contentY = tabH;
     int contentH = std::max(0, H - tabH - statusH);
-    bool showSidebar = showSftp_;
-    int sideW = showSidebar ? std::max(180, std::min(W - 240, sftpWidth_)) : 0;
+    bool showSidebar = showSftp_; // side pane open (rail always remains visible)
+    int sideW = showSidebar ? std::max(180, std::min(W - 240, sftpWidth_)) : kRailWidth;
     int gap = showSidebar ? 4 : 0;
 
     if (quickEdit_) {
@@ -443,12 +443,8 @@ void App::Impl::Layout() {
         }
     }
     if (railWnd_) {
-        if (showSidebar) {
-            MoveWindow(railWnd_, 0, contentY, kRailWidth, contentH, TRUE);
-            ShowWindow(railWnd_, SW_SHOW);
-        } else {
-            ShowWindow(railWnd_, SW_HIDE);
-        }
+        MoveWindow(railWnd_, 0, contentY, kRailWidth, contentH, TRUE);
+        ShowWindow(railWnd_, SW_SHOW);
     }
     int paneX = kRailWidth;
     int paneW = std::max(0, sideW - kRailWidth);

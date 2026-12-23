@@ -124,7 +124,7 @@ void App::Impl::PaintRail(HDC dc, const RECT& rc) {
 
     auto drawBtn = [&](int idx, int topY, const wchar_t* glyph, COLORREF glyphColor) {
         RECT r{2, topY, rc.right - 2, topY + 34};
-        bool active = (sidebarTab_ == idx);
+        bool active = (showSftp_ && sidebarTab_ == idx);
         if (active) {
             HPEN pen = CreatePen(PS_SOLID, 1, RGB(180, 195, 215));
             HBRUSH wb = CreateSolidBrush(RGB(255, 255, 255));
@@ -157,12 +157,18 @@ void App::Impl::OnRailClick(int, int y) {
     if (y >= 6 && y <= 40) target = 0;
     else if (y >= 46 && y <= 80) target = 1;
     if (target < 0) return;
-    sidebarTab_ = target;
-    if (sidebarTab_ == 1) {
-        Session* a = ActiveSession();
-        if (a && a->connected && (!a->sftp || !a->sftp->isRunning())) {
-            a->wantSftp = true;
-            StartSftp(a);
+    if (showSftp_ && sidebarTab_ == target) {
+        // Clicking the active rail icon collapses the side pane (rail stays visible).
+        showSftp_ = false;
+    } else {
+        showSftp_ = true;
+        sidebarTab_ = target;
+        if (target == 1) {
+            Session* a = ActiveSession();
+            if (a && a->connected && (!a->sftp || !a->sftp->isRunning())) {
+                a->wantSftp = true;
+                StartSftp(a);
+            }
         }
     }
     Layout();
