@@ -108,7 +108,7 @@ static void LocalizeDialogTexts(HWND dlg) {
         {L"Proxy (to jump host, or directly to target when no jump host)", L"代理（用于连接跳板机；无跳板时直连目标）"},
         {L"Show SFTP panel after connect", L"连接后显示 SFTP 面板"},
         {L"Log terminal output to file", L"将终端输出记录到日志文件"},
-        {L"Save password / passphrase in config (DPAPI encrypted)", L"在配置中保存密码/口令（DPAPI 加密）"},
+        {L"Save password / passphrase in config (encrypted)", L"在配置中保存密码/口令（加密保存）"},
         {L"Chinese IME is fully supported: while the IME composition is active, Backspace, Enter and Esc are consumed by the IME and are never sent to the remote shell.",
          L"完整支持中文输入法：IME 组合输入期间，退格、回车和 Esc 由输入法处理，不会发送到远程 shell。"},
         {L"Tip: Configure SSH jump host and SOCKS5/HTTP proxy on the Network tab. They apply automatically to both the terminal and SFTP connections.",
@@ -129,6 +129,21 @@ static void LocalizeDialogTexts(HWND dlg) {
         {L"Copy selection on mouse release", L"鼠标松开时自动复制选区"},
         {L"Right click pastes clipboard", L"右键粘贴剪贴板"},
         {L"Confirm before closing connected sessions", L"关闭已连接会话前确认"},
+        {L"Use master password for saved secrets (portable across PCs)", L"使用主密码加密保存密码（可跨电脑迁移）"},
+        {L"Set master password...", L"设置主密码..."},
+        {L"Change master password...", L"修改主密码..."},
+        {L"Master password set", L"主密码已设置"},
+        {L"Colors are #RRGGBB (e.g. #FF6060). Patterns use regular expressions; leave background empty for none.",
+         L"颜色格式为 #RRGGBB（如 #FF6060）。匹配内容按正则表达式处理；背景色留空表示无背景。"},
+        {L"Output highlighting rules...", L"输出着色规则..."},
+        {L"Enable output highlighting", L"启用输出着色"},
+        {L"Match text / regex:", L"匹配文本/正则："},
+        {L"Foreground:", L"前景色："},
+        {L"Background (optional):", L"背景色（可选）："},
+        {L"Case sensitive", L"区分大小写"},
+        {L"Underline", L"下划线"},
+        {L"Add / Update", L"添加/更新"},
+        {L"Add presets", L"添加预设"},
         {L"Overwrite existing file", L"覆盖已存在文件"}, {L"Skip this file", L"跳过此文件"},
         {L"Keep both (auto rename)", L"保留两者（自动重命名）"},
         {L"Apply to all remaining files", L"对后续所有文件应用相同选择"},
@@ -472,7 +487,30 @@ bool ShowSessionsDialog(HWND owner, AppConfig& cfg, SessionConfig& outCfg,
 // ===========================================================================
 struct SettingsCtx {
     AppConfig* cfg = nullptr;
+    std::wstring pendingMaster;
 };
+
+static bool PromptNewMasterPassword(HWND owner, std::wstring& out) {
+    std::wstring p1, p2;
+    if (!ShowPasswordPromptDialog(owner, L"KubaTerm",
+            Tr(L"输入新的主密码（至少 4 个字符）：", L"Enter a new master password (at least 4 characters):"), p1))
+        return false;
+    if (p1.size() < 4) {
+        MessageBoxW(owner, Tr(L"主密码至少需要 4 个字符。", L"Master password must be at least 4 characters."),
+                    L"KubaTerm", MB_OK | MB_ICONWARNING);
+        return false;
+    }
+    if (!ShowPasswordPromptDialog(owner, L"KubaTerm",
+            Tr(L"请再次输入主密码：", L"Confirm the master password:"), p2))
+        return false;
+    if (p1 != p2) {
+        MessageBoxW(owner, Tr(L"两次输入的主密码不一致。", L"The two master passwords do not match."),
+                    L"KubaTerm", MB_OK | MB_ICONWARNING);
+        return false;
+    }
+    out = p1;
+    return true;
+}
 
 static INT_PTR CALLBACK SettingsDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM lParam) {
     auto* ctx = (SettingsCtx*)GetWindowLongPtrW(dlg, GWLP_USERDATA);
@@ -508,6 +546,9 @@ static INT_PTR CALLBACK SettingsDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARA
             CheckDlgButton(dlg, IDC_SET_COPYONSELECT, ctx->cfg->copyOnSelect ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(dlg, IDC_SET_RIGHTCLICK, ctx->cfg->rightClickPaste ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(dlg, IDC_SET_CONFIRMCLOSE, ctx->cfg->confirmClose ? BST_CHECKED : BST_UNCHECKED);
+            CheckDlgButton(dlg, IDC_SET_PORTABLE, ctx->cfg->portableSecrets ? BST_CHECKED : BST_UNCHECKED);
+            if (ctx->cfg->portableSecrets)
+                SetWindowTextW(GetDlgItem(dlg, IDC_SET_MASTERPASS), Tr(L"修改主密码...", L"Change master password..."));
             return TRUE;
         }
         case WM_COMMAND: {
@@ -521,6 +562,19 @@ static INT_PTR CALLBACK SettingsDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARA
             if (id == IDC_SET_BROWSE_EDITOR) {
                 std::wstring f = PickOpenFile(dlg, false, nullptr);
                 if (!f.empty()) DlgSetText(dlg, IDC_SET_EDITOR, f);
+                return TRUE;
+            }
+            if (id == IDC_SET_MASTERPASS) {
+                std::wstring pw;
+                if (PromptNewMasterPassword(dlg, pw)) {
+                    ctx->pendingMaster = pw;
+                    CheckDlgButton(dlg, IDC_SET_PORTABLE, BST_CHECKED);
+                    SetWindowTextW(GetDlgItem(dlg, IDC_SET_MASTERPASS), Tr(L"主密码已设置", L"Master password set"));
+                }
+                return TRUE;
+            }
+            if (id == IDC_SET_HIGHLIGHTS) {
+                ShowHighlightRulesDialog(dlg, *ctx->cfg);
                 return TRUE;
             }
             if (id == IDOK) {
@@ -555,6 +609,19 @@ static INT_PTR CALLBACK SettingsDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARA
                 ctx->cfg->copyOnSelect = IsDlgButtonChecked(dlg, IDC_SET_COPYONSELECT) == BST_CHECKED;
                 ctx->cfg->rightClickPaste = IsDlgButtonChecked(dlg, IDC_SET_RIGHTCLICK) == BST_CHECKED;
                 ctx->cfg->confirmClose = IsDlgButtonChecked(dlg, IDC_SET_CONFIRMCLOSE) == BST_CHECKED;
+                bool wantPortable = IsDlgButtonChecked(dlg, IDC_SET_PORTABLE) == BST_CHECKED;
+                if (wantPortable) {
+                    if (ctx->pendingMaster.empty() && !ctx->cfg->portableSecrets) {
+                        if (!PromptNewMasterPassword(dlg, ctx->pendingMaster)) return TRUE;
+                    }
+                    if (!ctx->pendingMaster.empty() && !ctx->cfg->enablePortableSecrets(ctx->pendingMaster)) {
+                        MessageBoxW(dlg, Tr(L"无法启用主密码保护。", L"Failed to enable master-password protection."),
+                                    L"KubaTerm", MB_OK | MB_ICONERROR);
+                        return TRUE;
+                    }
+                } else if (ctx->cfg->portableSecrets) {
+                    ctx->cfg->disablePortableSecrets();
+                }
                 ctx->cfg->save();
                 EndDialog(dlg, IDOK);
                 return TRUE;
@@ -920,4 +987,234 @@ static INT_PTR CALLBACK LicensesDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARA
 
 void ShowLicensesDialog(HWND owner) {
     DialogBoxParamW(g_hInst, MAKEINTRESOURCEW(IDD_LICENSES), owner, LicensesDlgProc, 0);
+}
+
+struct PasswordPromptCtx {
+    std::wstring prompt;
+    std::wstring value;
+    bool accepted = false;
+};
+
+static INT_PTR CALLBACK PasswordPromptDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto* ctx = (PasswordPromptCtx*)GetWindowLongPtrW(dlg, GWLP_USERDATA);
+    switch (msg) {
+        case WM_INITDIALOG:
+            ctx = (PasswordPromptCtx*)lParam;
+            SetWindowLongPtrW(dlg, GWLP_USERDATA, (LONG_PTR)ctx);
+            CenterDialog(dlg);
+            LocalizeDialogTexts(dlg);
+            SetWindowTextW(dlg, Tr(L"KubaTerm - 主密码", L"KubaTerm - Master Password"));
+            DlgSetText(dlg, IDC_PW_PROMPT, ctx->prompt);
+            DlgSetText(dlg, IDC_PW_EDIT, ctx->value);
+            SendDlgItemMessageW(dlg, IDC_PW_EDIT, EM_SETSEL, 0, -1);
+            SetFocus(GetDlgItem(dlg, IDC_PW_EDIT));
+            return FALSE;
+        case WM_COMMAND:
+            if (LOWORD(wParam) == IDOK && ctx) {
+                ctx->value = DlgGetText(dlg, IDC_PW_EDIT);
+                ctx->accepted = true;
+                EndDialog(dlg, IDOK);
+                return TRUE;
+            }
+            if (LOWORD(wParam) == IDCANCEL) {
+                EndDialog(dlg, IDCANCEL);
+                return TRUE;
+            }
+            break;
+        case WM_CLOSE:
+            EndDialog(dlg, IDCANCEL);
+            return TRUE;
+    }
+    return FALSE;
+}
+
+bool ShowPasswordPromptDialog(HWND owner, const std::wstring& title,
+                              const std::wstring& prompt, std::wstring& value) {
+    (void)title;
+    PasswordPromptCtx ctx;
+    ctx.prompt = prompt;
+    ctx.value = value;
+    INT_PTR r = DialogBoxParamW(g_hInst, MAKEINTRESOURCEW(IDD_PASSWORDPROMPT), owner,
+                                PasswordPromptDlgProc, (LPARAM)&ctx);
+    if (r == IDOK && ctx.accepted) {
+        value = ctx.value;
+        return true;
+    }
+    return false;
+}
+
+struct HighlightCtx {
+    AppConfig* cfg = nullptr;
+    std::vector<HighlightRule> rules;
+    bool enabled = true;
+    bool loading = false;
+};
+
+static std::wstring ColorToHex(uint32_t c) {
+    wchar_t buf[16];
+    swprintf(buf, 16, L"#%06X", c & 0xFFFFFF);
+    return buf;
+}
+
+static uint32_t ParseHexOr(const std::wstring& text, uint32_t fallback, bool allowEmpty, bool& ok) {
+    ok = true;
+    std::wstring t = TrimW(text);
+    if (t.empty()) {
+        if (allowEmpty) return 0;
+        ok = false;
+        return fallback;
+    }
+    if (t[0] == L'#') t = t.substr(1);
+    if (t.size() != 6) { ok = false; return fallback; }
+    uint32_t v = 0;
+    for (wchar_t ch : t) {
+        int d = -1;
+        if (ch >= L'0' && ch <= L'9') d = ch - L'0';
+        else if (ch >= L'a' && ch <= L'f') d = ch - L'a' + 10;
+        else if (ch >= L'A' && ch <= L'F') d = ch - L'A' + 10;
+        if (d < 0) { ok = false; return fallback; }
+        v = (v << 4) | (uint32_t)d;
+    }
+    return v;
+}
+
+static void RefreshHighlightList(HWND dlg, HighlightCtx* ctx, int selectIdx) {
+    HWND lb = GetDlgItem(dlg, IDC_HL_LIST);
+    SendMessageW(lb, LB_RESETCONTENT, 0, 0);
+    for (const auto& r : ctx->rules) {
+        std::wstring line = ColorToHex(r.fg);
+        if (r.hasBg) line += L"/" + ColorToHex(r.bg);
+        line += L"  " + r.pattern;
+        if (r.caseSensitive) line += L"  [Aa]";
+        if (r.underline) line += L"  [_]";
+        SendMessageW(lb, LB_ADDSTRING, 0, (LPARAM)line.c_str());
+    }
+    if (selectIdx >= 0 && selectIdx < (int)ctx->rules.size())
+        SendMessageW(lb, LB_SETCURSEL, (WPARAM)selectIdx, 0);
+    else
+        SendMessageW(lb, LB_SETCURSEL, (WPARAM)-1, 0);
+}
+
+static void LoadHighlightFields(HWND dlg, HighlightCtx* ctx, int idx) {
+    if (idx < 0 || idx >= (int)ctx->rules.size()) {
+        DlgSetText(dlg, IDC_HL_PATTERN, L"");
+        DlgSetText(dlg, IDC_HL_FG, L"#FFFFFF");
+        DlgSetText(dlg, IDC_HL_BG, L"");
+        CheckDlgButton(dlg, IDC_HL_CASE, BST_UNCHECKED);
+        CheckDlgButton(dlg, IDC_HL_UNDERLINE, BST_UNCHECKED);
+        return;
+    }
+    ctx->loading = true;
+    const auto& r = ctx->rules[(size_t)idx];
+    DlgSetText(dlg, IDC_HL_PATTERN, r.pattern);
+    DlgSetText(dlg, IDC_HL_FG, ColorToHex(r.fg));
+    DlgSetText(dlg, IDC_HL_BG, r.hasBg ? ColorToHex(r.bg) : L"");
+    CheckDlgButton(dlg, IDC_HL_CASE, r.caseSensitive ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(dlg, IDC_HL_UNDERLINE, r.underline ? BST_CHECKED : BST_UNCHECKED);
+    ctx->loading = false;
+}
+
+static INT_PTR CALLBACK HighlightsDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto* ctx = (HighlightCtx*)GetWindowLongPtrW(dlg, GWLP_USERDATA);
+    switch (msg) {
+        case WM_INITDIALOG: {
+            ctx = (HighlightCtx*)lParam;
+            SetWindowLongPtrW(dlg, GWLP_USERDATA, (LONG_PTR)ctx);
+            CenterDialog(dlg);
+            LocalizeDialogTexts(dlg);
+            SetWindowTextW(dlg, Tr(L"KubaTerm - 输出着色规则", L"KubaTerm - Output Highlight Rules"));
+            CheckDlgButton(dlg, IDC_HL_ENABLED, ctx->enabled ? BST_CHECKED : BST_UNCHECKED);
+            RefreshHighlightList(dlg, ctx, -1);
+            LoadHighlightFields(dlg, ctx, -1);
+            return TRUE;
+        }
+        case WM_COMMAND: {
+            int id = LOWORD(wParam);
+            int code = HIWORD(wParam);
+            if (!ctx) break;
+            if (id == IDC_HL_LIST && code == LBN_SELCHANGE) {
+                int sel = (int)SendDlgItemMessageW(dlg, IDC_HL_LIST, LB_GETCURSEL, 0, 0);
+                LoadHighlightFields(dlg, ctx, sel);
+                return TRUE;
+            }
+            if (id == IDC_HL_ADD) {
+                std::wstring pattern = TrimW(DlgGetText(dlg, IDC_HL_PATTERN));
+                if (pattern.empty()) {
+                    MessageBoxW(dlg, Tr(L"请输入要匹配的文本或正则表达式。", L"Enter the text or regular expression to match."),
+                                L"KubaTerm", MB_OK | MB_ICONWARNING);
+                    return TRUE;
+                }
+                bool okFg = false, okBg = false;
+                uint32_t fg = ParseHexOr(DlgGetText(dlg, IDC_HL_FG), 0xFFFFFF, false, okFg);
+                uint32_t bg = ParseHexOr(DlgGetText(dlg, IDC_HL_BG), 0, true, okBg);
+                if (!okFg || !okBg) {
+                    MessageBoxW(dlg, Tr(L"颜色格式应为 #RRGGBB，例如 #FF6060。", L"Colors must be #RRGGBB, e.g. #FF6060."),
+                                L"KubaTerm", MB_OK | MB_ICONWARNING);
+                    return TRUE;
+                }
+                HighlightRule r;
+                r.pattern = pattern;
+                r.fg = fg;
+                r.bg = bg;
+                std::wstring bgText = TrimW(DlgGetText(dlg, IDC_HL_BG));
+                r.hasBg = !bgText.empty();
+                r.caseSensitive = IsDlgButtonChecked(dlg, IDC_HL_CASE) == BST_CHECKED;
+                r.underline = IsDlgButtonChecked(dlg, IDC_HL_UNDERLINE) == BST_CHECKED;
+                int sel = (int)SendDlgItemMessageW(dlg, IDC_HL_LIST, LB_GETCURSEL, 0, 0);
+                if (sel >= 0 && sel < (int)ctx->rules.size()) {
+                    ctx->rules[(size_t)sel] = r;
+                    RefreshHighlightList(dlg, ctx, sel);
+                } else {
+                    ctx->rules.push_back(r);
+                    RefreshHighlightList(dlg, ctx, (int)ctx->rules.size() - 1);
+                }
+                return TRUE;
+            }
+            if (id == IDC_HL_DELETE) {
+                int sel = (int)SendDlgItemMessageW(dlg, IDC_HL_LIST, LB_GETCURSEL, 0, 0);
+                if (sel >= 0 && sel < (int)ctx->rules.size()) {
+                    ctx->rules.erase(ctx->rules.begin() + sel);
+                    RefreshHighlightList(dlg, ctx, sel >= (int)ctx->rules.size() ? sel - 1 : sel);
+                    LoadHighlightFields(dlg, ctx, -1);
+                }
+                return TRUE;
+            }
+            if (id == IDC_HL_PRESETS) {
+                auto defaults = AppConfig::DefaultHighlightRules();
+                for (auto& d : defaults) {
+                    bool exists = false;
+                    for (auto& r : ctx->rules) if (r.pattern == d.pattern) { exists = true; break; }
+                    if (!exists) ctx->rules.push_back(d);
+                }
+                RefreshHighlightList(dlg, ctx, -1);
+                return TRUE;
+            }
+            if (id == IDOK) {
+                ctx->enabled = IsDlgButtonChecked(dlg, IDC_HL_ENABLED) == BST_CHECKED;
+                ctx->cfg->highlightRules = ctx->rules;
+                ctx->cfg->highlightEnabled = ctx->enabled;
+                ctx->cfg->save();
+                EndDialog(dlg, IDOK);
+                return TRUE;
+            }
+            if (id == IDCANCEL) {
+                EndDialog(dlg, IDCANCEL);
+                return TRUE;
+            }
+            break;
+        }
+        case WM_CLOSE:
+            EndDialog(dlg, IDCANCEL);
+            return TRUE;
+    }
+    return FALSE;
+}
+
+bool ShowHighlightRulesDialog(HWND owner, AppConfig& cfg) {
+    HighlightCtx ctx;
+    ctx.cfg = &cfg;
+    ctx.rules = cfg.highlightRules;
+    ctx.enabled = cfg.highlightEnabled;
+    return DialogBoxParamW(g_hInst, MAKEINTRESOURCEW(IDD_HIGHLIGHTS), owner,
+                           HighlightsDlgProc, (LPARAM)&ctx) == IDOK;
 }

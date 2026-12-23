@@ -66,6 +66,7 @@ endif()
 target_link_libraries(KubaTerm PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libssh2.lib"
     delayimp
+    bcrypt
     user32
     gdi32
     d2d1
@@ -116,6 +117,7 @@ if(KUBATERM_BUILD_TESTS)
     endif()
     target_link_libraries(sftp_test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libssh2.lib"
+        bcrypt
         ws2_32
         user32
         gdi32

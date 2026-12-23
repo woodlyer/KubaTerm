@@ -14,7 +14,12 @@ static void AppLog(const std::wstring& s) {
 }
 
 int App::Impl::run(HINSTANCE hInst, int nCmdShow) {
-    config.load();
+    AppConfig::SetMasterPrompt([](std::wstring& pw) -> bool {
+        return ShowPasswordPromptDialog(nullptr, L"KubaTerm",
+            Tr(L"此配置已启用主密码保护，请输入主密码：",
+               L"This configuration is protected by a master password. Enter the master password:"), pw);
+    });
+    if (!config.load()) return 1;
     SetUiLanguage(config.language);
     showSftp_ = true;
     sidebarTab_ = 0;
@@ -104,11 +109,8 @@ void App::Impl::HandleQuickConnectEnter() {
     sc.host = rest;
     if (sc.host.empty()) return;
     if (sc.username.empty()) sc.name = sc.host;
-    SessionConfig out;
-    if (ShowSessionsDialog(hwnd_, config, out, &sc)) {
-        RefreshSidebar();
-        OpenSession(out);
-    }
+    // Connect directly: password (if needed) is prompted inside the terminal.
+    OpenSession(sc);
     SetWindowTextW(quickEdit_, L"");
 }
 
@@ -369,6 +371,59 @@ LRESULT CALLBACK App::Impl::QuickEditProc(HWND hwnd, UINT msg, WPARAM wParam, LP
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
+void App::Impl::OnPasswordPrompt(PasswordPrompt* p) {
+    if (!p) return;
+    Session* s = FindSession(p->sessionId);
+    if (!s || !s->term || !s->term->hwnd()) {
+        p->accepted = false;
+        return;
+    }
+    int idx = FindSessionIndex(s);
+    if (idx >= 0 && idx != activeIdx_) ActivateSession(idx);
+    // Keep the rest of the UI from stealing focus/input while the nested terminal prompt runs.
+    promptActive_ = true;
+    HWND disableList[] = {tabBar_, railWnd_, sessionsWnd_, quickEdit_,
+                          sftpPanel_ ? sftpPanel_->hwnd() : nullptr};
+    for (HWND h : disableList) if (h) EnableWindow(h, FALSE);
+
+    bool done = false;
+    bool submitted = false;
+    std::string result;
+    s->term->beginPasswordPrompt(p->prompt,
+        [&](const std::string& value) {
+            result = value;
+            submitted = true;
+            done = true;
+        },
+        [&]() {
+            submitted = false;
+            done = true;
+        });
+
+    while (!done && IsWindow(hwnd_)) {
+        MSG msg;
+        BOOL r = GetMessageW(&msg, nullptr, 0, 0);
+        if (r <= 0) {
+            PostQuitMessage((int)msg.wParam);
+            break;
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    if (!done && s->term) s->term->cancelPasswordPrompt();
+
+    for (HWND h : disableList) if (h && IsWindow(h)) EnableWindow(h, TRUE);
+    promptActive_ = false;
+
+    p->accepted = done && submitted;
+    if (p->accepted) {
+        p->value = Utf8ToWide(result);
+        if (p->kind == 0) s->cfg.password = p->value;
+        else if (p->kind == 1) s->cfg.jumpPassword = p->value;
+    }
+    if (IsActive(s)) FocusActive();
+}
+
 void App::Impl::OnShellState(ShellStateMsg* msg) {
     Session* s = FindSession(msg->sessionId);
     if (!s || !s->shell) return;
@@ -376,7 +431,7 @@ void App::Impl::OnShellState(ShellStateMsg* msg) {
     if (msg->state == 1) {
         s->connected = true;
         s->connecting = false;
-        if (s->term) s->term->setConnected(true);
+        if (s->term) { s->term->setConnected(true); s->term->clearEndedState(); }
         if (s->wantSftp && (!s->sftp || !s->sftp->isRunning())) StartSftp(s);
         if (s->wantSftp && IsActive(s)) {
             sidebarTab_ = 1;
@@ -389,12 +444,12 @@ void App::Impl::OnShellState(ShellStateMsg* msg) {
     } else if (msg->state == 2) {
         s->connected = false;
         s->connecting = false;
+        std::wstring reason = msg->message.empty()
+            ? std::wstring(Tr(L"连接已关闭。", L"Connection closed."))
+            : (std::wstring(Tr(L"连接已关闭：", L"Connection closed: ")) + Utf8ToWide(msg->message));
         if (s->term) {
             s->term->setConnected(false);
-            if (!msg->message.empty())
-                s->term->appendSystem(std::wstring(Tr(L"连接已关闭：", L"Connection closed: ")) + Utf8ToWide(msg->message));
-            else
-                s->term->appendSystem(Tr(L"连接已关闭。", L"Connection closed."));
+            ShowStoppedForSession(s, reason);
         }
         StopSftp(s);
         UpdateTabBar();
@@ -404,9 +459,10 @@ void App::Impl::OnShellState(ShellStateMsg* msg) {
     } else {
         s->connected = false;
         s->connecting = false;
+        std::wstring reason = std::wstring(Tr(L"SSH 错误：", L"SSH error: ")) + Utf8ToWide(msg->message);
         if (s->term) {
             s->term->setConnected(false);
-            s->term->appendSystem(std::wstring(Tr(L"SSH 错误：", L"SSH error: ")) + Utf8ToWide(msg->message));
+            ShowStoppedForSession(s, reason);
         }
         StopSftp(s);
         UpdateTabBar();
@@ -505,9 +561,18 @@ void App::Impl::OnSftpResult(SftpResult* r) {
                 if (r->ok) {
                     PendingEdit pe = pit->second;
                     pendingEdits_.erase(pit);
-                    if (!config.externalEditor.empty()) {
+                    std::wstring program = pe.program;
+                    if (program.empty()) {
+                        std::wstring ext = L"*";
+                        size_t dot = pe.name.rfind(L'.');
+                        if (dot != std::wstring::npos && dot + 1 < pe.name.size()) ext = ToLowerW(pe.name.substr(dot));
+                        auto oit = config.openWith.find(ext);
+                        if (oit != config.openWith.end()) program = oit->second;
+                        if (program.empty()) program = config.externalEditor;
+                    }
+                    if (!program.empty()) {
                         std::wstring args = L"\"" + pe.local + L"\"";
-                        ShellExecuteW(nullptr, L"open", config.externalEditor.c_str(), args.c_str(), nullptr, SW_SHOWNORMAL);
+                        ShellExecuteW(nullptr, L"open", program.c_str(), args.c_str(), nullptr, SW_SHOWNORMAL);
                     } else {
                         ShellExecuteW(nullptr, L"open", pe.local.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
                     }
@@ -616,6 +681,9 @@ void App::Impl::UpdateSavedMenu() {
                    MF_BYCOMMAND | ((a && a->connected) ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(sm, IDM_SESSION_RECONNECT, MF_BYCOMMAND | (a ? MF_ENABLED : MF_GRAYED));
     EnableMenuItem(sm, IDM_SESSION_CLOSE, MF_BYCOMMAND | (a ? MF_ENABLED : MF_GRAYED));
+    bool multiTab = sessions_.size() > 1;
+    EnableMenuItem(sm, IDM_SESSION_PREV_TAB, MF_BYCOMMAND | (multiTab ? MF_ENABLED : MF_GRAYED));
+    EnableMenuItem(sm, IDM_SESSION_NEXT_TAB, MF_BYCOMMAND | (multiTab ? MF_ENABLED : MF_GRAYED));
     HMENU view = GetSubMenu(root, 2);
     if (view) {
         CheckMenuItem(view, IDM_VIEW_SFTP, MF_BYCOMMAND | (showSftp_ ? MF_CHECKED : MF_UNCHECKED));
@@ -704,6 +772,12 @@ void App::Impl::ExecuteMenuCommand(int id) {
             break;
         case IDM_SESSION_RECONNECT:
             ReconnectActive();
+            break;
+        case IDM_SESSION_PREV_TAB:
+            CycleTab(-1);
+            break;
+        case IDM_SESSION_NEXT_TAB:
+            CycleTab(1);
             break;
         case IDM_SESSION_CLOSE:
             if (s) CloseSession(activeIdx_);
@@ -853,6 +927,7 @@ LRESULT App::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         case WM_COMMAND: {
             int id = LOWORD(wParam);
             int code = HIWORD(wParam);
+            if (promptActive_) return 0;
             if (id == IDC_QUICK_CONNECT && code == EN_CHANGE && quickEdit_) {
                 wchar_t buf[256] = {0};
                 GetWindowTextW(quickEdit_, buf, 256);
@@ -890,6 +965,11 @@ LRESULT App::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         case WM_APP_SFTP_CONFLICT: {
             auto* p = (SftpConflictPrompt*)lParam;
             if (p) OnConflictPrompt(p);
+            return 0;
+        }
+        case WM_APP_PASSWORD_PROMPT: {
+            auto* p = (PasswordPrompt*)lParam;
+            if (p) OnPasswordPrompt(p);
             return 0;
         }
         case WM_TIMER: {

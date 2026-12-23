@@ -21,6 +21,14 @@ public:
     void applyConfig(const AppConfig& cfg);
     void setBackspaceMode(int mode);
     void setCwdCallback(std::function<void(const std::string&)> cb);
+    void beginPasswordPrompt(const std::wstring& prompt,
+                             std::function<void(const std::string&)> onSubmit,
+                             std::function<void()> onCancel);
+    void cancelPasswordPrompt();
+    bool isPasswordPromptActive() const;
+    void showEndedPrompt(const std::wstring& reason, bool canRestart,
+                         std::function<void()> onRestart, std::function<void()> onClose);
+    void clearEndedState();
     int backspaceMode() const;
 
     int cols() const;

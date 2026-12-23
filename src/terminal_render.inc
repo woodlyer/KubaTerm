@@ -283,6 +283,7 @@ void Terminal::Impl::paint(const RECT& rc) {
     std::wstring runText;
     runText.reserve((size_t)rCols + 8);
 
+    std::vector<uint8_t> rowSel((size_t)std::max<uint16_t>(1, rCols), 0);
     int r = 0;
     while (vt_->row_iterator_next(it)) {
         float y = (float)(padY_ + r * cellH_);
@@ -309,6 +310,7 @@ void Terminal::Impl::paint(const RECT& rc) {
                 bg = cursorColor;
             }
             if (st.flags & gvt::StyleFlagFaint) fg = ((fg >> 1) & 0x7F7F7F);
+            if ((size_t)c < rowSel.size()) rowSel[(size_t)c] = sel;
 
             DrawCell& dc = lineBuf_[(size_t)c];
             dc.fg = fg;
@@ -327,6 +329,37 @@ void Terminal::Impl::paint(const RECT& rc) {
                 }
             }
             ++c;
+        }
+
+        // 0) Custom output highlight rules (foreground/background/underline)
+        if (!highlights_.empty() && c > 0) {
+            std::wstring rowText((size_t)c, L' ');
+            for (int i = 0; i < c; ++i) {
+                const DrawCell& dc = lineBuf_[(size_t)i];
+                if (dc.textLen > 0 && dc.firstCp <= 0xFFFF) {
+                    rowText[(size_t)i] = (wchar_t)dc.firstCp;
+                }
+            }
+            for (const auto& rule : highlights_) {
+                std::wsregex_iterator itm(rowText.begin(), rowText.end(), rule.re);
+                std::wsregex_iterator end;
+                for (; itm != end; ++itm) {
+                    size_t pos = (size_t)itm->position();
+                    size_t len = (size_t)itm->length();
+                    if (len == 0) continue;
+                    size_t last = std::min<size_t>((size_t)c, pos + len);
+                    for (size_t i = pos; i < last; ++i) {
+                        DrawCell& dc = lineBuf_[i];
+                        bool isCursor = showCursor && r == cursor.viewport_y &&
+                                        (int)i == cursor.viewport_x && cursor.visual_style == 0;
+                        if (isCursor) continue;
+                        dc.fg = rule.fg;
+                        bool isSel = (i < rowSel.size() && rowSel[i] != 0);
+                        if (rule.hasBg && !isSel) dc.bg = rule.bg;
+                        if (rule.underline) dc.flags |= (1u << gvt::StyleUnderlineShift);
+                    }
+                }
+            }
         }
 
         // 1) Batched background runs

@@ -511,6 +511,20 @@ static bool VerifyHostKeyFor(LIBSSH2_SESSION* session, const std::wstring& hostW
     return true;
 }
 
+static bool AskPasswordInTerminal(HWND notify, int sessionId, int kind,
+                                  const std::wstring& prompt, std::wstring& value) {
+    if (!notify) return false;
+    PasswordPrompt p;
+    p.sessionId = sessionId;
+    p.kind = kind;
+    p.prompt = prompt;
+    p.accepted = false;
+    SendMessageW(notify, WM_APP_PASSWORD_PROMPT, 0, (LPARAM)&p);
+    if (!p.accepted) return false;
+    value = p.value;
+    return true;
+}
+
 bool SshTransport::verifyHostKey(const SshParams& p, HWND notify, std::string& err) {
     return VerifyHostKeyFor(sess, Utf8ToWide(p.host), p.port, p.knownFp, notify, err);
 }
@@ -804,6 +818,17 @@ bool SshTransport::connectJump(const SshParams& p, HWND notify, int& localPort, 
     ja.keypub = p.jumpKeypub;
     ja.passphrase = p.jumpPassphrase;
     ja.useAgent = p.jumpUseAgent;
+    if (!ja.useAgent && ja.keyfile.empty() && ja.password.empty()) {
+        std::wstring prompt = Utf8ToWide(p.jumpUser + "@" + p.jumpHost) + Tr(L" 的密码：", L"'s password: ");
+        std::wstring value;
+        if (!AskPasswordInTerminal(notify, p.sessionId, 1, prompt, value)) {
+            err = "Password input cancelled";
+            libssh2_session_free(jsess);
+            closesocket(js);
+            return false;
+        }
+        ja.password = WideToUtf8(value);
+    }
     std::string aerr;
     if (!AuthenticateSession(jsess, ja, aerr)) {
         err = "Jump host authentication failed: " + aerr;
@@ -902,9 +927,33 @@ bool SshTransport::connect(const SshParams& p, HWND notify, std::string& err) {
         disconnect();
         return false;
     }
-    if (!authenticate(p, err)) {
-        disconnect();
-        return false;
+    SshParams eff = p;
+    if (!eff.useAgent && eff.keyfile.empty() && eff.password.empty()) {
+        std::wstring prompt = Utf8ToWide(eff.user + "@" + eff.host) + Tr(L" 的密码：", L"'s password: ");
+        std::wstring value;
+        if (!AskPasswordInTerminal(notify, eff.sessionId, 0, prompt, value)) {
+            err = "Password input cancelled";
+            disconnect();
+            return false;
+        }
+        eff.password = WideToUtf8(value);
+    }
+    if (!authenticate(eff, err)) {
+        bool retried = false;
+        if (!eff.useAgent && eff.keyfile.empty()) {
+            for (int attempt = 0; attempt < 2; ++attempt) {
+                std::wstring prompt = Utf8ToWide(eff.user + "@" + eff.host) +
+                                      Tr(L" 认证失败，请重新输入密码：", L"Authentication failed, password: ");
+                std::wstring value;
+                if (!AskPasswordInTerminal(notify, eff.sessionId, 0, prompt, value)) break;
+                eff.password = WideToUtf8(value);
+                if (authenticate(eff, err)) { retried = true; break; }
+            }
+        }
+        if (!retried) {
+            disconnect();
+            return false;
+        }
     }
     return true;
 }

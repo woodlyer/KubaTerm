@@ -11,6 +11,8 @@
 #define IDD_KNOWNHOSTS 206
 #define IDD_PROPS 207
 #define IDD_LICENSES 208
+#define IDD_PASSWORDPROMPT 209
+#define IDD_HIGHLIGHTS 210
 
 // Menu commands
 #define IDM_SESSION_NEW        40001
@@ -20,6 +22,8 @@
 #define IDM_SESSION_CLOSE      40005
 #define IDM_SESSION_EXIT       40006
 #define IDM_SESSION_RECONNECT  40007
+#define IDM_SESSION_PREV_TAB   40008
+#define IDM_SESSION_NEXT_TAB   40009
 
 #define IDM_EDIT_COPY          40101
 #define IDM_EDIT_PASTE         40102
@@ -120,6 +124,9 @@
 #define IDC_SET_EDITOR        1116
 #define IDC_SET_BROWSE_EDITOR 1117
 #define IDC_SET_CONFIRMPASTE  1118
+#define IDC_SET_PORTABLE      1119
+#define IDC_SET_MASTERPASS    1120
+#define IDC_SET_HIGHLIGHTS    1121
 
 // Input box controls
 #define IDC_INPUT_PROMPT 1201
@@ -145,6 +152,22 @@
 // License dialog
 #define IDC_LICENSE_TEXT 1701
 
+// Password prompt dialog
+#define IDC_PW_PROMPT 1801
+#define IDC_PW_EDIT   1802
+
+// Highlight rules dialog controls
+#define IDC_HL_ENABLED   1901
+#define IDC_HL_LIST      1902
+#define IDC_HL_PATTERN   1903
+#define IDC_HL_FG        1904
+#define IDC_HL_BG        1905
+#define IDC_HL_CASE      1906
+#define IDC_HL_UNDERLINE 1907
+#define IDC_HL_ADD       1908
+#define IDC_HL_DELETE    1909
+#define IDC_HL_PRESETS   1910
+
 // SFTP panel controls
 #define IDC_SFTP_TITLE    2001
 #define IDC_SFTP_PATH     2002
@@ -168,5 +191,6 @@
 #define IDC_SFTP_CLEAR_DONE 2020
 #define IDC_SFTP_FILTER    2021
 #define IDC_SFTP_PAUSE     2022
+#define IDC_SFTP_QUEUE_TOGGLE 2023
 
 #define IDR_ACCEL 103

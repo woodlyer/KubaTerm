@@ -5,4 +5,4 @@ cl /nologo /std:c++17 /EHsc /O2 /MD /utf-8 /D_CRT_SECURE_NO_WARNINGS /DUNICODE /
   /I"src" /I"third_party\include" ^
   "tests\sftp_transfer_test.cpp" "src\common.cpp" "src\config.cpp" "src\ssh_client.cpp" "src\sftp_client.cpp" ^
   /link /SUBSYSTEM:CONSOLE /ENTRY:wmainCRTStartup /OUT:"tests\sftp_test.exe" "third_party\libssh2.lib" ^
-  ws2_32.lib user32.lib gdi32.lib shell32.lib ole32.lib crypt32.lib advapi32.lib
+  ws2_32.lib bcrypt.lib user32.lib gdi32.lib shell32.lib ole32.lib crypt32.lib advapi32.lib

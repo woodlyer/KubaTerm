@@ -26,6 +26,8 @@ public:
     void setLocalPaneVisible(bool visible);
     void refreshLocalization();
     void setPaused(bool paused);
+    void setQueueVisible(bool visible);
+    bool isQueueVisible() const;
 
     // Bound to the active session by the main window
     std::function<void(const std::string& path)> onNavigate;
@@ -38,6 +40,8 @@ public:
     std::function<void(const std::string& path, bool isDir)> onDelete;
     std::function<void(const std::string& oldPath, const std::string& newPath)> onRename;
     std::function<void(const std::string& remote, const std::wstring& name)> onEditRemote;
+    std::function<void(const std::string& remote, const std::wstring& name, const std::wstring& program)> onEditRemoteWith;
+    std::function<void(bool visible)> onQueueVisibilityChanged;
     std::function<void(int jobId)> onRetryTransfer;
     std::function<void()> onClearDoneTransfers;
     std::function<void()> onPauseToggle;

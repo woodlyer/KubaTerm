@@ -4,6 +4,7 @@
 #include <libssh2.h>
 
 struct SshParams {
+    int sessionId = 0;
     std::string host;
     int port = 22;
     std::string user;

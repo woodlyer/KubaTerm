@@ -8,6 +8,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <chrono>
+#include <regex>
 
 static const wchar_t* kTermClass = L"KubaTermTerminal";
 static const uint32_t kDefFg = 0xE5E5E5;
@@ -205,6 +206,29 @@ struct Terminal::Impl {
     std::wstring imeComp_;
     wchar_t highSurrogate_ = 0;
 
+    // In-terminal password prompt (masked) and ended-session key prompt
+    bool passwordMode_ = false;
+    std::wstring passwordBuf_;
+    std::function<void(const std::string&)> onPasswordSubmit_;
+    std::function<void()> onPasswordCancel_;
+    bool ended_ = false;
+    bool endedCanRestart_ = false;
+    std::function<void()> onEndedRestart_;
+    std::function<void()> onEndedClose_;
+
+    void finishPassword(bool submit);
+    void showEndedPromptImpl(const std::wstring& reason, bool canRestart,
+                             std::function<void()> onRestart, std::function<void()> onClose);
+
+    struct CompiledHighlight {
+        std::wregex re;
+        uint32_t fg = 0xFFFFFF;
+        uint32_t bg = 0;
+        bool hasBg = false;
+        bool underline = false;
+    };
+    std::vector<CompiledHighlight> highlights_;
+
     Impl();
     ~Impl();
 
@@ -288,6 +312,39 @@ void Terminal::setCallbacks(std::function<void(const std::string&)> onSend,
     impl_->onTitle_ = std::move(onTitle);
 }
 void Terminal::feed(const std::string& data) { impl_->feed(data); }
+void Terminal::beginPasswordPrompt(const std::wstring& prompt,
+                                   std::function<void(const std::string&)> onSubmit,
+                                   std::function<void()> onCancel) {
+    if (!impl_) return;
+    impl_->passwordMode_ = true;
+    impl_->passwordBuf_.clear();
+    impl_->onPasswordSubmit_ = std::move(onSubmit);
+    impl_->onPasswordCancel_ = std::move(onCancel);
+    impl_->feed(WideToUtf8(prompt));
+    if (impl_->hwnd_) SetFocus(impl_->hwnd_);
+}
+
+void Terminal::cancelPasswordPrompt() {
+    if (impl_) impl_->finishPassword(false);
+}
+
+bool Terminal::isPasswordPromptActive() const {
+    return impl_ && impl_->passwordMode_;
+}
+
+void Terminal::showEndedPrompt(const std::wstring& reason, bool canRestart,
+                               std::function<void()> onRestart, std::function<void()> onClose) {
+    if (impl_) impl_->showEndedPromptImpl(reason, canRestart, std::move(onRestart), std::move(onClose));
+}
+
+void Terminal::clearEndedState() {
+    if (!impl_) return;
+    impl_->ended_ = false;
+    impl_->endedCanRestart_ = false;
+    impl_->onEndedRestart_ = nullptr;
+    impl_->onEndedClose_ = nullptr;
+}
+
 void Terminal::appendSystem(const std::wstring& text) {
     if (text.empty()) return;
     impl_->feed("\x1b[0m\x1b[38;2;255;184;108m" + WideToUtf8(text) + "\x1b[0m\r\n");
@@ -301,6 +358,24 @@ void Terminal::applyConfig(const AppConfig& cfg) {
     impl_->rightClickPaste_ = cfg.rightClickPaste;
     impl_->confirmMultiLinePaste_ = cfg.confirmMultiLinePaste;
     impl_->logMaxMB_ = std::max(1, cfg.logMaxMB);
+    impl_->highlights_.clear();
+    if (cfg.highlightEnabled) {
+        for (const auto& r : cfg.highlightRules) {
+            if (r.pattern.empty()) continue;
+            try {
+                Terminal::Impl::CompiledHighlight h;
+                auto flags = std::regex::ECMAScript;
+                if (!r.caseSensitive) flags |= std::regex_constants::icase;
+                h.re = std::wregex(r.pattern, flags);
+                h.fg = r.fg;
+                h.bg = r.bg;
+                h.hasBg = r.hasBg;
+                h.underline = r.underline;
+                impl_->highlights_.push_back(std::move(h));
+            } catch (const std::regex_error&) {
+            }
+        }
+    }
     impl_->themeName_ = cfg.themeName;
     impl_->applyGhosttyTheme();
     impl_->applyScrollbackLimit();
@@ -619,6 +694,14 @@ void Terminal::Impl::recalcSize() {
 
 void Terminal::Impl::resetTerminal() {
     if (!term_ || !vt_) return;
+    passwordMode_ = false;
+    passwordBuf_.clear();
+    onPasswordSubmit_ = nullptr;
+    onPasswordCancel_ = nullptr;
+    ended_ = false;
+    endedCanRestart_ = false;
+    onEndedRestart_ = nullptr;
+    onEndedClose_ = nullptr;
     static const uint8_t ris[] = {0x1B, 'c'};
     vt_->terminal_vt_write(term_, ris, sizeof(ris));
     vt_->terminal_set(term_, gvt::TerminalOptSelection, nullptr);
@@ -1155,6 +1238,45 @@ void Terminal::Impl::showContextMenu(int screenX, int screenY) {
     else if (cmd == 1003) selectAll();
     else if (cmd == 1004) clearScrollback();
 }
+void Terminal::Impl::finishPassword(bool submit) {
+    if (!passwordMode_) return;
+    passwordMode_ = false;
+    feed("\r\n");
+    std::wstring value = passwordBuf_;
+    passwordBuf_.clear();
+    auto submitCb = onPasswordSubmit_;
+    auto cancelCb = onPasswordCancel_;
+    onPasswordSubmit_ = nullptr;
+    onPasswordCancel_ = nullptr;
+    if (submit) {
+        if (submitCb) submitCb(WideToUtf8(value));
+    } else {
+        if (cancelCb) cancelCb();
+    }
+}
+
+void Terminal::Impl::showEndedPromptImpl(const std::wstring& reason, bool canRestart,
+                                         std::function<void()> onRestart, std::function<void()> onClose) {
+    ended_ = true;
+    endedCanRestart_ = canRestart;
+    onEndedRestart_ = std::move(onRestart);
+    onEndedClose_ = std::move(onClose);
+    int width = std::max(32, std::min(100, cols_));
+    std::wstring rule;
+    for (int i = 0; i < width; ++i) rule += L'─';
+    std::string b = "\x1b[?1049l\x1b[0m\x1b[?25h\r\n";
+    if (!reason.empty())
+        b += "\x1b[91m" + WideToUtf8(reason) + "\x1b[0m\r\n";
+    b += "\r\n\x1b[90m" + WideToUtf8(rule) + "\x1b[0m\r\n\r\n";
+    b += "\x1b[91m" + WideToUtf8(Tr(L"会话已停止", L"Session stopped")) + "\x1b[0m\r\n";
+    b += "    - " + WideToUtf8(Tr(L"按 ", L"Press ")) + "\x1b[95m<Enter>\x1b[0m" +
+         WideToUtf8(Tr(L" 关闭标签页", L" to close tab")) + "\r\n";
+    if (canRestart)
+        b += "    - " + WideToUtf8(Tr(L"按 ", L"Press ")) + "\x1b[95mR\x1b[0m" +
+             WideToUtf8(Tr(L" 重新连接会话", L" to restart session")) + "\r\n";
+    feed(b);
+}
+
 
 // ===========================================================================
 // Message handling
@@ -1418,6 +1540,42 @@ LRESULT Terminal::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         }
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN: {
+            if (passwordMode_) {
+                if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
+                    bool ctrlHeld = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                    if (ctrlHeld && (wParam == 'V' || wParam == 'v')) {
+                        if (OpenClipboard(hwnd)) {
+                            HANDLE h = GetClipboardData(CF_UNICODETEXT);
+                            if (h) {
+                                const wchar_t* p = (const wchar_t*)GlobalLock(h);
+                                if (p) {
+                                    for (const wchar_t* q = p; *q; ++q) {
+                                        if (*q == L'\r' || *q == L'\n') continue;
+                                        passwordBuf_.push_back(*q);
+                                        feed("*");
+                                    }
+                                    GlobalUnlock(h);
+                                }
+                            }
+                            CloseClipboard();
+                        }
+                        return 0;
+                    }
+                    if (wParam == VK_RETURN) { finishPassword(true); return 0; }
+                    if (wParam == VK_ESCAPE) { finishPassword(false); return 0; }
+                    if (wParam == VK_BACK) {
+                        if (!passwordBuf_.empty()) {
+                            passwordBuf_.pop_back();
+                            feed("\b \b");
+                        }
+                        return 0;
+                    }
+                    if (wParam == VK_PROCESSKEY) return 0;
+                    return 0;
+                }
+                if ((msg == WM_KEYUP || msg == WM_SYSKEYUP)) return 0;
+            }
+
             // Let Windows / IME process VK_PROCESSKEY and any key during active composition.
             if (wParam == VK_PROCESSKEY || isImeComposing()) {
                 return DefWindowProcW(hwnd, msg, wParam, lParam);
@@ -1439,6 +1597,25 @@ LRESULT Terminal::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 POINT pt;
                 GetCursorPos(&pt);
                 showContextMenu(pt.x, pt.y);
+                return 0;
+            }
+            if (ended_) {
+                if (wParam == VK_RETURN) {
+                    auto cb = onEndedClose_;
+                    ended_ = false;
+                    onEndedRestart_ = nullptr;
+                    onEndedClose_ = nullptr;
+                    if (cb) cb();
+                    return 0;
+                }
+                if ((wParam == 'R' || wParam == 'r') && endedCanRestart_ && onEndedRestart_) {
+                    auto cb = onEndedRestart_;
+                    ended_ = false;
+                    onEndedRestart_ = nullptr;
+                    onEndedClose_ = nullptr;
+                    if (cb) cb();
+                    return 0;
+                }
                 return 0;
             }
 
@@ -1482,6 +1659,15 @@ LRESULT Terminal::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             return 0;
         }
         case WM_CHAR: {
+            if (passwordMode_) {
+                wchar_t c = (wchar_t)wParam;
+                if (c >= 0x20 && c != 0x7F) {
+                    passwordBuf_.push_back(c);
+                    feed("*");
+                }
+                return 0;
+            }
+            if (ended_) return 0;
             if (imeComposing_) return 0;
             wchar_t c = (wchar_t)wParam;
             if (c < 0x20 || c == 0x7F) return 0;
@@ -1505,6 +1691,7 @@ LRESULT Terminal::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         }
         case WM_UNICHAR: {
             if (wParam == UNICODE_NOCHAR) return TRUE;
+            if (passwordMode_ || ended_) return 0;
             if (imeComposing_) return 0;
             std::string b;
             AppendUtf8(b, (uint32_t)wParam);
@@ -1512,6 +1699,7 @@ LRESULT Terminal::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             return 0;
         }
         case WM_IME_STARTCOMPOSITION: {
+            if (passwordMode_ || ended_) return 0;
             imeComposing_ = true;
             updateImePos();
             InvalidateRect(hwnd, nullptr, FALSE);

@@ -49,6 +49,7 @@ struct PendingEdit {
     std::string remote;
     std::wstring local;
     std::wstring name;
+    std::wstring program;
 };
 
 struct EditWatch {
@@ -120,6 +121,7 @@ struct App::Impl {
     std::map<int, ClipboardDl> clipDownloads_;
     std::vector<std::wstring> clipDone_;
     bool broadcast_ = false;
+    bool promptActive_ = false;
 
     Impl();
     ~Impl();
@@ -160,6 +162,10 @@ struct App::Impl {
     std::wstring BuildLogFilePath(const SessionConfig& sc) const;
     void ActivateSession(int idx);
     void FocusActive();
+    int FindSessionIndex(Session* s) const;
+    void CycleTab(int delta);
+    void ReconnectSession(Session* s);
+    void ShowStoppedForSession(Session* s, const std::wstring& reason);
     void MenuNewSession();
     void SetupSftpCallbacks();
     void UpdateSftpPanelForActive();
@@ -169,6 +175,7 @@ struct App::Impl {
 
     void OnShellState(ShellStateMsg* msg);
     void OnShellData(ShellDataMsg* msg);
+    void OnPasswordPrompt(PasswordPrompt* p);
     void OnSftpResult(SftpResult* r);
     void OnHostKeyPrompt(HostKeyPrompt* p);
     void OnConflictPrompt(SftpConflictPrompt* p);
@@ -178,7 +185,8 @@ struct App::Impl {
     void UpdateTransfersPanel(Session* s);
     void RetryTransfer(Session* s, int jobId);
     void ClearDoneTransfers(Session* s);
-    void EditRemoteFile(Session* s, const std::string& remote, const std::wstring& name);
+    void EditRemoteFile(Session* s, const std::string& remote, const std::wstring& name,
+                        const std::wstring& programOverride = L"");
     void CheckEditWatches();
     void DownloadFilesToClipboard(Session* s, const std::vector<std::string>& remotes);
     void FinishClipboardIfReady();
@@ -313,7 +321,10 @@ void App::Impl::RebuildMenu() {
     AppendMenuW(sm, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(sm, MF_STRING, IDM_SESSION_DISCONNECT, Tr(L"断开连接", L"&Disconnect"));
     AppendMenuW(sm, MF_STRING, IDM_SESSION_RECONNECT, Tr(L"重新连接\tCtrl+Shift+R", L"&Reconnect\tCtrl+Shift+R"));
-    AppendMenuW(sm, MF_STRING, IDM_SESSION_CLOSE, Tr(L"关闭标签页\tCtrl+Shift+W", L"&Close Tab\tCtrl+Shift+W"));
+    AppendMenuW(sm, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(sm, MF_STRING, IDM_SESSION_PREV_TAB, Tr(L"上一个标签页\tCtrl+Alt+Left / Ctrl+Tab", L"Pre&vious Tab\tCtrl+Alt+Left / Ctrl+Tab"));
+    AppendMenuW(sm, MF_STRING, IDM_SESSION_NEXT_TAB, Tr(L"下一个标签页\tCtrl+Alt+Right / Ctrl+Tab", L"&Next Tab\tCtrl+Alt+Right / Ctrl+Tab"));
+    AppendMenuW(sm, MF_STRING, IDM_SESSION_CLOSE, Tr(L"关闭标签页\tCtrl+W", L"&Close Tab\tCtrl+W"));
     AppendMenuW(sm, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(sm, MF_STRING, IDM_SESSION_EXIT, Tr(L"退出(&X)", L"E&xit"));
 
@@ -394,6 +405,7 @@ void App::Impl::createChildren() {
     sftpPanel_ = std::make_unique<SftpPanel>();
     sftpPanel_->create(hwnd_, hwnd_);
     sftpPanel_->refreshLocalization();
+    sftpPanel_->setQueueVisible(config.sftpQueueVisible);
     SetupSftpCallbacks();
     if (sftpPanel_->hwnd()) ShowWindow(sftpPanel_->hwnd(), SW_HIDE);
     showSftp_ = true;
@@ -890,12 +902,6 @@ static std::wstring SanitizeLogName(std::wstring s) {
 
 void App::Impl::OpenSession(const SessionConfig& cfg) {
     SessionConfig sc = cfg;
-    if ((!sc.useAgent && sc.keyfile.empty() && sc.password.empty()) ||
-        (sc.useJump && sc.jumpAuth == 0 && sc.jumpKeyfile.empty() && sc.jumpPassword.empty())) {
-        SessionConfig out;
-        if (!ShowSessionsDialog(hwnd_, config, out, &sc)) return;
-        sc = out;
-    }
     if (sc.port <= 0 || sc.port > 65535) sc.port = 22;
     if (sc.name.empty()) sc.name = sc.username + L"@" + sc.host;
     if (sc.backspace != 0 && sc.backspace != 1) sc.backspace = config.defaultBackspace;
@@ -951,6 +957,7 @@ void App::Impl::OpenSession(const SessionConfig& cfg) {
     RefreshSidebar();
 
     SshParams params = BuildSshParams(sc, s->term->cols(), s->term->rows(), config);
+    params.sessionId = s->id;
     s->shell = std::make_unique<ShellConnection>(hwnd_, s->id, params);
     s->shell->start();
     FocusActive();
@@ -979,6 +986,7 @@ void App::Impl::StartSftp(Session* s) {
     s->sf.status = L"Connecting SFTP...";
     s->sftpPending = 0;
     SshParams params = BuildSshParams(s->cfg, 80, 24, config);
+    params.sessionId = s->id;
     s->sftp = std::make_unique<SftpClient>(hwnd_, s->id, params);
     s->sftp->start();
     if (IsActive(s)) UpdateSftpPanelForActive();
@@ -1038,16 +1046,44 @@ void App::Impl::DisconnectActive() {
     s->sf = SftpUiState{};
     if (s->term) {
         s->term->setConnected(false);
-        s->term->appendSystem(L"Disconnected by user.");
+        ShowStoppedForSession(s, Tr(L"已由用户断开连接。", L"Disconnected by user."));
     }
     Layout();
     UpdateTabBar();
     UpdateStatusBar();
 }
 
+int App::Impl::FindSessionIndex(Session* s) const {
+    if (!s) return -1;
+    for (int i = 0; i < (int)sessions_.size(); ++i) {
+        if (sessions_[(size_t)i].get() == s) return i;
+    }
+    return -1;
+}
+
+void App::Impl::CycleTab(int delta) {
+    int n = (int)sessions_.size();
+    if (n <= 1) return;
+    int idx = activeIdx_;
+    if (idx < 0) idx = 0;
+    else idx = (idx + delta + n) % n;
+    ActivateSession(idx);
+}
+
 void App::Impl::ReconnectActive() {
-    Session* s = ActiveSession();
+    ReconnectSession(ActiveSession());
+}
+
+void App::Impl::ReconnectSession(Session* s) {
     if (!s) return;
+    int idx = FindSessionIndex(s);
+    if (idx < 0) return;
+    if (activeIdx_ != idx) {
+        activeIdx_ = idx;
+        Layout();
+        UpdateTabBar();
+        UpdateStatusBar();
+    }
     if (s->shell) { s->shell->stop(); s->shell.reset(); }
     if (s->sftp) { s->sftp->stop(); s->sftp.reset(); }
     s->connected = false;
@@ -1059,12 +1095,14 @@ void App::Impl::ReconnectActive() {
     if (s->term) {
         s->term->resetTerminal();
         s->term->setConnected(false);
+        s->term->clearEndedState();
         s->term->setBackspaceMode(s->cfg.backspace);
         s->term->appendSystem(L"Reconnecting to " + s->cfg.username + L"@" + s->cfg.host + L":" +
                               std::to_wstring(s->cfg.port) + L" ...");
     }
     SshParams params = BuildSshParams(s->cfg, s->term ? s->term->cols() : 80,
                                       s->term ? s->term->rows() : 24, config);
+    params.sessionId = s->id;
     s->shell = std::make_unique<ShellConnection>(hwnd_, s->id, params);
     s->shell->start();
     UpdateTabBar();
@@ -1072,6 +1110,19 @@ void App::Impl::ReconnectActive() {
     RefreshSidebar();
     if (IsActive(s)) UpdateSftpPanelForActive();
     FocusActive();
+}
+
+void App::Impl::ShowStoppedForSession(Session* s, const std::wstring& reason) {
+    if (!s || !s->term) return;
+    s->term->showEndedPrompt(reason, true,
+        [this, s]() {
+            if (FindSessionIndex(s) >= 0) ReconnectSession(s);
+        },
+        [this, s]() {
+            // Defer closing: this callback runs inside the terminal's key handler.
+            if (FindSessionIndex(s) >= 0)
+                PostMessageW(hwnd_, WM_COMMAND, MAKEWPARAM(IDM_SESSION_CLOSE, 0), 0);
+        });
 }
 
 void App::Impl::ActivateSession(int idx) {
@@ -1241,13 +1292,23 @@ std::wstring App::Impl::BuildEditTempPath(int sessionId, const std::wstring& nam
     return JoinPathW(dir, name);
 }
 
-void App::Impl::EditRemoteFile(Session* s, const std::string& remote, const std::wstring& name) {
+void App::Impl::EditRemoteFile(Session* s, const std::string& remote, const std::wstring& name,
+                               const std::wstring& programOverride) {
     if (!s || !s->sftp || !s->sf.connected) return;
+    std::wstring ext = L"*";
+    size_t dot = name.rfind(L'.');
+    if (dot != std::wstring::npos && dot + 1 < name.size()) ext = ToLowerW(name.substr(dot));
+    std::wstring program = programOverride;
+    if (program.empty()) {
+        auto it = config.openWith.find(ext);
+        if (it != config.openWith.end()) program = it->second;
+        if (program.empty()) program = config.externalEditor;
+    }
     std::wstring local = BuildEditTempPath(s->id, name);
     int jobId = s->sftp->download(remote, local);
     s->sftpPending++;
     s->sf.busy = true;
-    pendingEdits_[jobId] = PendingEdit{s->id, remote, local, name};
+    pendingEdits_[jobId] = PendingEdit{s->id, remote, local, name, program};
     AddTransferItem(s, jobId, 6, std::wstring(Tr(L"编辑下载 ", L"Edit download ")) + name,
                     local, remote);
     s->sf.status = std::wstring(Tr(L"准备编辑 ", L"Preparing edit ")) + name + L"...";
@@ -1392,6 +1453,20 @@ void App::Impl::SetupSftpCallbacks() {
     sftpPanel_->onEditRemote = [this](const std::string& remote, const std::wstring& name) {
         Session* s = ActiveSession();
         EditRemoteFile(s, remote, name);
+    };
+    sftpPanel_->onEditRemoteWith = [this](const std::string& remote, const std::wstring& name, const std::wstring& program) {
+        Session* s = ActiveSession();
+        if (!s) return;
+        std::wstring ext = L"*";
+        size_t dot = name.rfind(L'.');
+        if (dot != std::wstring::npos && dot + 1 < name.size()) ext = ToLowerW(name.substr(dot));
+        config.openWith[ext] = program;
+        config.save();
+        EditRemoteFile(s, remote, name, program);
+    };
+    sftpPanel_->onQueueVisibilityChanged = [this](bool visible) {
+        config.sftpQueueVisible = visible;
+        config.save();
     };
     sftpPanel_->onRetryTransfer = [this](int jobId) {
         Session* s = ActiveSession();
