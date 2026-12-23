@@ -451,16 +451,16 @@ void App::Impl::Layout() {
     int contentY = tabH;
     int contentH = std::max(0, H - tabH - statusH);
     bool showSidebar = showSftp_; // side pane open (rail always remains visible)
-    int sideW = showSidebar ? std::max(180, std::min(W - 240, sftpWidth_)) : kRailWidth;
+    int sidebarW = std::max(180, std::min(W - 240, sftpWidth_));
+    int sideW = showSidebar ? sidebarW : kRailWidth;
     int gap = showSidebar ? 4 : 0;
 
+    // Keep quick connect visible at the top-left even when the side pane is collapsed;
+    // tabs stay to its right, matching the MobaXterm-style layout.
     if (quickEdit_) {
-        if (showSidebar) {
-            MoveWindow(quickEdit_, 4, 3, std::max(40, sideW - 6), tabH - 6, TRUE);
-            ShowWindow(quickEdit_, SW_SHOW);
-        } else {
-            ShowWindow(quickEdit_, SW_HIDE);
-        }
+        int quickW = std::max(40, sidebarW - 6);
+        MoveWindow(quickEdit_, 4, 3, quickW, tabH - 6, TRUE);
+        ShowWindow(quickEdit_, SW_SHOW);
     }
     if (railWnd_) {
         MoveWindow(railWnd_, 0, contentY, kRailWidth, contentH, TRUE);
@@ -487,7 +487,7 @@ void App::Impl::Layout() {
 
     int rightX = sideW + gap;
     int rightW = std::max(1, W - rightX);
-    int tabX = showSidebar ? sideW : 0;
+    int tabX = sidebarW;
     if (tabBar_) MoveWindow(tabBar_, tabX, 0, std::max(1, W - tabX), tabH, TRUE);
 
     for (int i = 0; i < (int)sessions_.size(); ++i) {
