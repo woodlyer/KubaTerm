@@ -10,6 +10,7 @@
 #define IDD_CONFLICT 205
 #define IDD_KNOWNHOSTS 206
 #define IDD_PROPS 207
+#define IDD_LICENSES 208
 
 // Menu commands
 #define IDM_SESSION_NEW        40001
@@ -35,6 +36,7 @@
 #define IDM_TOOLS_TOGGLE_LOG   40302
 #define IDM_TOOLS_KNOWNHOSTS   40303
 #define IDM_HELP_ABOUT         40401
+#define IDM_HELP_LICENSES      40402
 
 #define IDM_SESSION_SAVED_BASE 41000
 
@@ -139,6 +141,9 @@
 // SFTP properties dialog
 #define IDC_PROP_INFO  1601
 #define IDC_PROP_MODE  1602
+
+// License dialog
+#define IDC_LICENSE_TEXT 1701
 
 // SFTP panel controls
 #define IDC_SFTP_TITLE    2001

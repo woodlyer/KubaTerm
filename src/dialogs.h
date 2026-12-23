@@ -10,3 +10,4 @@ bool ShowAboutDialog(HWND owner);
 bool ShowConflictDialog(HWND owner, SftpConflictPrompt& p);
 bool ShowKnownHostsDialog(HWND owner, AppConfig& cfg);
 bool ShowSftpPropertiesDialog(HWND owner, const SftpEntry& entry, uint32_t& outMode);
+void ShowLicensesDialog(HWND owner);

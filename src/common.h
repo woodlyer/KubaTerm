@@ -58,6 +58,8 @@ std::wstring GetAppDataDir();
 std::wstring JoinPathW(const std::wstring& a, const std::wstring& b);
 std::wstring BaseNameW(const std::wstring& path);
 std::wstring ExeDir();
+bool EnsureEmbeddedRuntime();
+std::wstring GetEmbeddedLicenseText();
 
 // Remote POSIX path helpers (UTF-8)
 std::string RemoteJoin(const std::string& base, const std::string& name);

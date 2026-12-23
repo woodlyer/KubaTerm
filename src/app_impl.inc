@@ -789,6 +789,9 @@ void App::Impl::ExecuteMenuCommand(int id) {
         case IDM_HELP_ABOUT:
             ShowAboutDialog(hwnd_);
             break;
+        case IDM_HELP_LICENSES:
+            ShowLicensesDialog(hwnd_);
+            break;
         default:
             break;
     }

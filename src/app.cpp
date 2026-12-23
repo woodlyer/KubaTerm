@@ -337,6 +337,7 @@ void App::Impl::RebuildMenu() {
 
     HMENU hm = addSub(L"帮助(&H)", L"&Help");
     AppendMenuW(hm, MF_STRING, IDM_HELP_ABOUT, Tr(L"关于 KubaTerm", L"&About KubaTerm"));
+    AppendMenuW(hm, MF_STRING, IDM_HELP_LICENSES, Tr(L"开源许可...", L"Open Source Licenses..."));
 
     HMENU old = GetMenu(hwnd_);
     SetMenu(hwnd_, root);

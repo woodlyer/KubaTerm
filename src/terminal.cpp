@@ -486,7 +486,7 @@ bool Terminal::Impl::createWindow(HWND parent, HWND notify, int sid) {
     dpi_ = GetWindowDpiSafe(hwnd_);
     loadFonts();
     if (!initGhostty()) {
-        MessageBoxW(hwnd_, L"Failed to load ghostty-vt.dll. Make sure ghostty-vt.dll is next to KubaTerm.exe.",
+        MessageBoxW(hwnd_, L"Failed to initialize the terminal runtime. The KubaTerm executable may be damaged or blocked by security software.",
                     L"KubaTerm", MB_OK | MB_ICONERROR);
     }
     SetTimer(hwnd_, 1, 500, nullptr);

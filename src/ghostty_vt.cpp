@@ -1,4 +1,5 @@
 #include "ghostty_vt.h"
+#include "common.h"
 #include <windows.h>
 
 namespace gvt {
@@ -14,6 +15,7 @@ const Api& GetApi() {
     static bool tried = false;
     if (tried) return api;
     tried = true;
+    EnsureEmbeddedRuntime();
 
     HMODULE mod = LoadLibraryW(L"ghostty-vt.dll");
     if (!mod) {

@@ -889,3 +889,35 @@ bool ShowSftpPropertiesDialog(HWND owner, const SftpEntry& entry, uint32_t& outM
     return DialogBoxParamW(g_hInst, MAKEINTRESOURCEW(IDD_PROPS), owner, PropsDlgProc, (LPARAM)&ctx) == IDOK;
 }
 
+static INT_PTR CALLBACK LicensesDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+        case WM_INITDIALOG: {
+            CenterDialog(dlg);
+            LocalizeDialogTexts(dlg);
+            SetWindowTextW(dlg, Tr(L"KubaTerm - 开源许可", L"KubaTerm - Open Source Licenses"));
+            std::wstring text = GetEmbeddedLicenseText();
+            std::wstring crlf;
+            crlf.reserve(text.size() + text.size() / 16);
+            for (wchar_t ch : text) {
+                if (ch == L'\n') crlf += L"\r\n";
+                else if (ch != L'\r') crlf += ch;
+            }
+            SetDlgItemTextW(dlg, IDC_LICENSE_TEXT, crlf.c_str());
+            return TRUE;
+        }
+        case WM_COMMAND:
+            if (LOWORD(wParam) == IDOK || LOWORD(wParam) == IDCANCEL) {
+                EndDialog(dlg, IDOK);
+                return TRUE;
+            }
+            break;
+        case WM_CLOSE:
+            EndDialog(dlg, IDOK);
+            return TRUE;
+    }
+    return FALSE;
+}
+
+void ShowLicensesDialog(HWND owner) {
+    DialogBoxParamW(g_hInst, MAKEINTRESOURCEW(IDD_LICENSES), owner, LicensesDlgProc, 0);
+}

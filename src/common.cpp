@@ -485,3 +485,162 @@ std::wstring PickFolder(HWND owner, const std::wstring& title) {
     dlg->Release();
     return out;
 }
+
+// ===========================================================================
+// Single-file runtime: embedded DLLs extracted to a local cache
+// ===========================================================================
+static bool LoadResourceBytes(int resId, const void*& data, DWORD& size) {
+    data = nullptr;
+    size = 0;
+    HRSRC res = FindResourceW(g_hInst, MAKEINTRESOURCEW(resId), RT_RCDATA);
+    if (!res) return false;
+    DWORD sz = SizeofResource(g_hInst, res);
+    if (sz == 0) return false;
+    HGLOBAL hg = LoadResource(g_hInst, res);
+    if (!hg) return false;
+    void* p = LockResource(hg);
+    if (!p) return false;
+    data = p;
+    size = sz;
+    return true;
+}
+
+static bool ExistingFileEquals(const std::wstring& path, const void* data, DWORD size) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER li{};
+    if (!GetFileSizeEx(h, &li) || li.QuadPart != (LONGLONG)size) {
+        CloseHandle(h);
+        return false;
+    }
+    const BYTE* src = reinterpret_cast<const BYTE*>(data);
+    std::vector<BYTE> buf(64 * 1024);
+    DWORD total = 0;
+    bool same = true;
+    while (total < size) {
+        DWORD want = std::min<DWORD>((DWORD)buf.size(), size - total);
+        DWORD rd = 0;
+        if (!ReadFile(h, buf.data(), want, &rd, nullptr) || rd != want) {
+            same = false;
+            break;
+        }
+        if (memcmp(buf.data(), src + total, want) != 0) {
+            same = false;
+            break;
+        }
+        total += rd;
+    }
+    CloseHandle(h);
+    return same;
+}
+
+static bool ExtractResourceFile(int resId, const std::wstring& dir, const wchar_t* name) {
+    const void* data = nullptr;
+    DWORD size = 0;
+    if (!LoadResourceBytes(resId, data, size)) return false;
+    std::wstring dest = JoinPathW(dir, name);
+    if (ExistingFileEquals(dest, data, size)) return true;
+    std::wstring tmp = dest + L".tmp-" + std::to_wstring(GetCurrentProcessId());
+    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    const BYTE* src = reinterpret_cast<const BYTE*>(data);
+    DWORD total = 0;
+    bool ok = true;
+    while (total < size) {
+        DWORD wr = 0;
+        DWORD chunk = std::min<DWORD>(1024 * 1024, size - total);
+        if (!WriteFile(h, src + total, chunk, &wr, nullptr) || wr != chunk) {
+            ok = false;
+            break;
+        }
+        total += wr;
+    }
+    FlushFileBuffers(h);
+    CloseHandle(h);
+    if (!ok) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    if (!MoveFileExW(tmp.c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tmp.c_str());
+        return ExistingFileEquals(dest, data, size);
+    }
+    return true;
+}
+
+bool EnsureEmbeddedRuntime() {
+    static int state = 0; // 0 = not tried, 1 = ready, -1 = failed
+    if (state == 1) return true;
+    if (state == -1) return false;
+
+    struct Item { int resId; const wchar_t* name; };
+    static const Item kItems[] = {
+        {3001, L"ghostty-vt.dll"},
+        {3002, L"libssh2-1.dll"},
+        {3003, L"zlib1.dll"},
+    };
+
+    wchar_t baseBuf[MAX_PATH] = {0};
+    std::wstring base;
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", baseBuf, MAX_PATH);
+    if (n > 0 && n < MAX_PATH) {
+        base = std::wstring(baseBuf, n);
+    } else {
+        wchar_t tmp[MAX_PATH] = {0};
+        DWORD tn = GetTempPathW(MAX_PATH, tmp);
+        base = (tn > 0 && tn < MAX_PATH) ? std::wstring(tmp, tn) : ExeDir();
+    }
+    std::wstring dir = JoinPathW(JoinPathW(base, L"KubaTerm"), L"runtime\\1.0.0");
+
+    SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+    bool ok = true;
+    for (const auto& it : kItems) {
+        if (!ExtractResourceFile(it.resId, dir, it.name)) {
+            ok = false;
+            break;
+        }
+    }
+    if (!ok) {
+        wchar_t tmp[MAX_PATH] = {0};
+        DWORD tn = GetTempPathW(MAX_PATH, tmp);
+        std::wstring alt = JoinPathW((tn > 0 && tn < MAX_PATH) ? std::wstring(tmp, tn) : ExeDir(),
+                                     L"KubaTerm-runtime-" + std::to_wstring(GetCurrentProcessId()));
+        SHCreateDirectoryExW(nullptr, alt.c_str(), nullptr);
+        ok = true;
+        for (const auto& it : kItems) {
+            if (!ExtractResourceFile(it.resId, alt, it.name)) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) dir = alt;
+    }
+    if (!ok) {
+        state = -1;
+        return false;
+    }
+    SetDllDirectoryW(dir.c_str());
+    state = 1;
+    return true;
+}
+
+std::wstring GetEmbeddedLicenseText() {
+    std::wstring out;
+    const int ids[] = {3004, 3005};
+    const wchar_t* titles[] = {
+        L"libssh2 license\n================\n",
+        L"\nzlib license\n============\n",
+    };
+    for (int i = 0; i < 2; ++i) {
+        const void* data = nullptr;
+        DWORD size = 0;
+        if (!LoadResourceBytes(ids[i], data, size)) continue;
+        out += titles[i];
+        out += Utf8ToWide(std::string(reinterpret_cast<const char*>(data), size));
+        out += L"\n";
+    }
+    return out;
+}

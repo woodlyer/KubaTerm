@@ -21,7 +21,18 @@ set(KUBATERM_SOURCES
     src/app.rc
 )
 
-add_executable(KubaTerm WIN32 ${KUBATERM_SOURCES})
+set(KUBATERM_GHOSTTY_DLL "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libs/ghostty-vt.dll")
+set(KUBATERM_LIBSSH2_DLL "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libs/libssh2-1.dll")
+set(KUBATERM_ZLIB_DLL "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libs/zlib1.dll")
+set(KUBATERM_LICENSE_LIBSSH2 "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/LICENSE")
+set(KUBATERM_LICENSE_ZLIB "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/zlib-LICENSE.txt")
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime_assets.rc.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/runtime_assets.rc"
+    @ONLY
+)
+
+add_executable(KubaTerm WIN32 ${KUBATERM_SOURCES} "${CMAKE_CURRENT_BINARY_DIR}/runtime_assets.rc")
 
 target_include_directories(KubaTerm PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/include"
@@ -43,13 +54,18 @@ if(MSVC)
     target_link_options(KubaTerm PRIVATE
         /SUBSYSTEM:WINDOWS
         /ENTRY:wWinMainCRTStartup
+        /DELAYLOAD:libssh2-1.dll
     )
     # Manifest is already embedded via src/app.rc (1 24 "app.manifest")
-    set_target_properties(KubaTerm PROPERTIES LINK_FLAGS "/MANIFEST:NO")
+    set_target_properties(KubaTerm PROPERTIES
+        LINK_FLAGS "/MANIFEST:NO"
+        MSVC_RUNTIME_LIBRARY "MultiThreaded"
+    )
 endif()
 
 target_link_libraries(KubaTerm PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libssh2.lib"
+    delayimp
     user32
     gdi32
     d2d1
@@ -74,21 +90,6 @@ set_target_properties(KubaTerm PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${CMAKE_CURRENT_SOURCE_DIR}/bin"
 )
 
-add_custom_command(TARGET KubaTerm POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libs/ghostty-vt.dll"
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libs/libssh2-1.dll"
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libs/zlib1.dll"
-        "$<TARGET_FILE_DIR:KubaTerm>"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:KubaTerm>/licenses"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/LICENSE"
-        "$<TARGET_FILE_DIR:KubaTerm>/licenses/libssh2-LICENSE.txt"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/zlib-LICENSE.txt"
-        "$<TARGET_FILE_DIR:KubaTerm>/licenses/zlib-LICENSE.txt"
-    COMMENT "Copying runtime DLLs and licenses..."
-)
 
 if(KUBATERM_BUILD_TESTS)
     add_executable(sftp_test

@@ -109,7 +109,7 @@ KubaTerm.exe [--host HOST] [--port PORT] [--user USER] [--password PASS]
 
 ## 3. 编译
 
-环境：Visual Studio 2022（MSVC x64 + 内置 CMake）与 Windows SDK。仓库包含生成好的 `third_party/libssh2.lib` 和运行库 DLL。
+环境：Visual Studio 2022（MSVC x64 + 内置 CMake）与 Windows SDK。仓库包含生成好的 `third_party/libssh2.lib`，以及编译时嵌入 exe 的运行库 DLL 与许可证文本。
 
 一键编译（调用 CMake + MSVC）：
 
@@ -127,11 +127,11 @@ cmake --build build --config Release --parallel
 
 如需同时构建 SFTP 测试程序，附加 `-DKUBATERM_BUILD_TESTS=ON`。
 
-输出：`bin\KubaTerm.exe`、`ghostty-vt.dll`、`libssh2-1.dll`、`zlib1.dll`、`licenses\`。
+输出：单个独立可执行文件 `bin\KubaTerm.exe`（内置静态 VC 运行库、`ghostty-vt` / `libssh2` / `zlib` 运行库与许可文本）。首次运行会自动将内置运行库释放到 `%LOCALAPPDATA%\KubaTerm\runtime`，无需随附任何 DLL 或 licenses 目录，直接复制这一个 exe 即可运行。
 
 第三方组件：
-- `libghostty-vt`（`ghostty-vt.dll`，MIT 许可）
-- `libssh2` 1.11.x（当前预编为 WinCNG 后端，BSD 许可；建议后续替换为 OpenSSL 3 后端以原生支持 Ed25519 与新版 OpenSSH 私钥）
+- `libghostty-vt`（MIT 许可，编译时以资源形式嵌入 exe）
+- `libssh2` 1.11.x（当前预编为 WinCNG 后端，BSD 许可，编译时以资源形式嵌入 exe；建议后续替换为 OpenSSL 3 后端以原生支持 Ed25519 与新版 OpenSSH 私钥）
 - `zlib`（zlib 许可）
 - 头文件 `third_party/include/libssh2.h`、`libssh2_sftp.h` 来自 libssh2 1.11.1
 
@@ -158,15 +158,16 @@ src/
   config.cpp / config.h                          配置、DPAPI 密码保护、主机密钥
   common.cpp / common.h                          UTF-8、路径、对话框工具
   resource.h / app.rc / app.manifest / app.ico   资源与 Per-Monitor DPI 清单
+  runtime_assets.rc.in                           内嵌运行库 DLL 与许可证资源模板
 tests/
   sftp_transfer_test.cpp / build_sftp_test.bat   SFTP 自动化测试
 third_party/
   include/  libssh2.h, libssh2_sftp.h
-  libs/     ghostty-vt.dll, libssh2-1.dll, zlib1.dll
-  licenses/ LICENSE, zlib-LICENSE.txt
+  libs/     ghostty-vt.dll, libssh2-1.dll, zlib1.dll（编译时嵌入 exe）
+  licenses/ LICENSE, zlib-LICENSE.txt（编译时嵌入 exe，可在“帮助 > 开源许可”查看）
   libssh2.lib / libssh2.def
 bin/
-  KubaTerm.exe, ghostty-vt.dll, libssh2-1.dll, zlib1.dll, licenses/
+  KubaTerm.exe（单个独立 exe；运行时自动生成 KubaTerm.ini / KubaTerm.log）
 ```
 
 主要模块职责：
@@ -182,9 +183,9 @@ bin/
   - 自动检测 OpenSSH 新格式（`BEGIN OPENSSH PRIVATE KEY`），调用系统 `ssh-keygen.exe` 在临时副本上转换为 PEM 后认证（RSA/ECDSA；不修改原文件）。
   - 受当前捆绑的 libssh2 WinCNG 后端限制，Ed25519 私钥文件无法直接签名；可改用 RSA/ECDSA 密钥、密码认证、加载到 ssh-agent，或将 `libssh2` 替换为 OpenSSL 3 后端版本。
 - 当前未渲染 Kitty 图形协议 / Sixel 图片（仅保留文本终端与标准 TUI 能力）。
-- SFTP 已支持目录递归上传/下载与取消传输；暂不支持编辑远程权限/属性和断点续传。
+- SFTP 支持目录递归上传/下载、取消/暂停/断点续传、远程属性/权限编辑与目录过滤排序。
 - 网络链路目前支持单级 SSH 跳板（跳板本身可再经 SOCKS5/HTTP 代理访问），暂不支持多级跳板链和 ProxyJump 配置文件导入；代理仅用于 SSH/SFTP 连接，不支持 UDP 转发。
-- SFTP 队列暂不支持暂停/断点续传；远程编辑使用系统默认关联程序打开临时副本，若编辑器写入方式特殊（替换而非原地写）可能不会触发自动回传，可手动重新上传。
+- 远程编辑使用系统默认关联程序打开临时副本，若编辑器写入方式特殊（替换而非原地写）可能不会触发自动回传，可手动重新上传。
 - 仅实现 SSH 终端与 SFTP，不含 RDP/VNC/X11/FTP 等功能。
 - 配置保存在与 `KubaTerm.exe` 同目录的 `KubaTerm.ini`（便携模式），密码使用当前 Windows 用户的 DPAPI 加密。
 
