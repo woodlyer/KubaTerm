@@ -75,6 +75,7 @@ std::string FormatLastError(unsigned long code);
 #define WM_APP_SHELL_STATE     (WM_APP + 11)
 #define WM_APP_SFTP_RESULT     (WM_APP + 12)
 #define WM_APP_HOSTKEY_PROMPT  (WM_APP + 13)
+#define WM_APP_SFTP_CONFLICT   (WM_APP + 14)
 
 // Dialog helpers
 std::wstring PickOpenFile(HWND owner, bool multi, std::vector<std::wstring>* files);
@@ -82,6 +83,35 @@ std::wstring PickSaveFile(HWND owner, const std::wstring& defaultName);
 std::wstring PickFolder(HWND owner, const std::wstring& title);
 bool InputBox(HWND owner, const std::wstring& title, const std::wstring& prompt,
               std::wstring& value);
+
+
+// ---------------------------------------------------------------------------
+// Lightweight UI localization (1 = Simplified Chinese, 0 = English)
+// ---------------------------------------------------------------------------
+int GetUiLanguage();
+void SetUiLanguage(int lang);
+const wchar_t* Tr(const wchar_t* zh, const wchar_t* en);
+
+struct TerminalTheme {
+    std::wstring name;
+    uint32_t fg;
+    uint32_t bg;
+    uint32_t cursor;
+    uint32_t selection;
+    uint32_t palette[16];
+};
+const std::vector<TerminalTheme>& GetThemes();
+const TerminalTheme* FindTheme(const std::wstring& name);
+
+struct SftpConflictPrompt {
+    std::wstring fileName;
+    bool isUpload = true;
+    uint64_t newSize = 0;
+    uint64_t existingSize = 0;
+    int policy = 0; // 0 overwrite, 1 skip, 2 auto rename
+    bool applyAll = false;
+    bool cancelled = false;
+};
 
 struct HostKeyPrompt {
     std::wstring host;

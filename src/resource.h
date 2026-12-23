@@ -7,6 +7,7 @@
 #define IDD_SETTINGS 202
 #define IDD_ABOUT 203
 #define IDD_INPUTBOX 204
+#define IDD_CONFLICT 205
 
 // Menu commands
 #define IDM_SESSION_NEW        40001
@@ -28,6 +29,7 @@
 #define IDM_VIEW_FONT_DEC      40203
 
 #define IDM_TOOLS_SETTINGS     40301
+#define IDM_TOOLS_TOGGLE_LOG   40302
 #define IDM_HELP_ABOUT         40401
 
 #define IDM_SESSION_SAVED_BASE 41000
@@ -63,6 +65,7 @@
 #define IDC_PROXY_PORT     1042
 #define IDC_PROXY_USER     1043
 #define IDC_PROXY_PASS     1044
+#define IDC_LOGSESSION     1045
 
 // Session dialog static labels / page markers
 #define IDC_STATIC_NAME     1301
@@ -100,10 +103,23 @@
 #define IDC_SET_CONFIRMCLOSE  1106
 #define IDC_SET_COPYONSELECT  1107
 #define IDC_SET_RIGHTCLICK    1108
+#define IDC_SET_THEME         1109
+#define IDC_SET_LANG          1110
+#define IDC_SET_AUTOLOG       1111
+#define IDC_SET_LOGFOLDER     1112
+#define IDC_SET_BROWSE_LOG    1113
+#define IDC_SET_LOCALPANE     1114
 
 // Input box controls
 #define IDC_INPUT_PROMPT 1201
 #define IDC_INPUT_EDIT   1202
+
+// Conflict dialog controls
+#define IDC_CONFLICT_INFO      1401
+#define IDC_CONFLICT_OVERWRITE 1402
+#define IDC_CONFLICT_SKIP      1403
+#define IDC_CONFLICT_RENAME    1404
+#define IDC_CONFLICT_APPLYALL  1405
 
 // SFTP panel controls
 #define IDC_SFTP_TITLE    2001
@@ -119,5 +135,12 @@
 #define IDC_SFTP_STATUS   2011
 #define IDC_SFTP_UPLOAD_DIR 2012
 #define IDC_SFTP_CANCEL   2013
+#define IDC_SFTP_LOCAL_PATH 2014
+#define IDC_SFTP_LOCAL_UP   2015
+#define IDC_SFTP_LOCAL_LIST 2016
+#define IDC_SFTP_QUEUE_TITLE 2017
+#define IDC_SFTP_QUEUE_LIST 2018
+#define IDC_SFTP_RETRY      2019
+#define IDC_SFTP_CLEAR_DONE 2020
 
 #define IDR_ACCEL 103

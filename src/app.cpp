@@ -7,6 +7,7 @@
 #include "dialogs.h"
 #include "resource.h"
 #include <shellapi.h>
+#include <shlobj.h>
 #include <windowsx.h>
 
 static const wchar_t* kMainClass = L"KubaTermMain";
@@ -17,6 +18,20 @@ static const int IDC_QUICK_CONNECT = 29001;
 static const int kRailWidth = 34;
 static const int kTopBarHeight = 30;
 
+struct TransferItem {
+    int jobId = 0;
+    int kind = 0; // 0 upload, 1 download, 2 downloadDir, 3 mkdir, 4 delete, 5 rename, 6 edit-download
+    int status = 0; // 0 queued, 1 running, 2 done, 3 failed, 4 cancelled
+    int percent = 0;
+    int conflictMode = -1;
+    bool isDir = false;
+    std::wstring title;
+    std::wstring detail;
+    std::wstring local;
+    std::string remote;
+    std::string remote2;
+};
+
 struct SftpUiState {
     bool connected = false;
     bool connecting = false;
@@ -25,6 +40,22 @@ struct SftpUiState {
     std::string path;
     std::vector<SftpEntry> entries;
     std::wstring status;
+    std::vector<TransferItem> transfers;
+};
+
+struct PendingEdit {
+    int sessionId = 0;
+    std::string remote;
+    std::wstring local;
+    std::wstring name;
+};
+
+struct EditWatch {
+    int sessionId = 0;
+    std::string remote;
+    std::wstring local;
+    FILETIME mtime{};
+    uint64_t size = 0;
 };
 
 struct Session {
@@ -38,6 +69,7 @@ struct Session {
     bool wantSftp = false;
     int sftpPending = 0;
     std::wstring title;
+    std::wstring logPath;
     SftpUiState sf;
 };
 
@@ -74,6 +106,8 @@ struct App::Impl {
     bool autoConnect_ = false;
     std::wstring lastFind_;
     SessionConfig prefill_;
+    std::map<int, PendingEdit> pendingEdits_;
+    std::vector<EditWatch> editWatches_;
 
     Impl();
     ~Impl();
@@ -111,6 +145,7 @@ struct App::Impl {
     void CloseSession(int idx);
     void DisconnectActive();
     void ReconnectActive();
+    std::wstring BuildLogFilePath(const SessionConfig& sc) const;
     void ActivateSession(int idx);
     void FocusActive();
     void MenuNewSession();
@@ -124,9 +159,20 @@ struct App::Impl {
     void OnShellData(ShellDataMsg* msg);
     void OnSftpResult(SftpResult* r);
     void OnHostKeyPrompt(HostKeyPrompt* p);
+    void OnConflictPrompt(SftpConflictPrompt* p);
+    void AddTransferItem(Session* s, int jobId, int kind, const std::wstring& title,
+                         const std::wstring& local, const std::string& remote,
+                         const std::string& remote2 = "", bool isDir = false, int conflictMode = -1);
+    void UpdateTransfersPanel(Session* s);
+    void RetryTransfer(Session* s, int jobId);
+    void ClearDoneTransfers(Session* s);
+    void EditRemoteFile(Session* s, const std::string& remote, const std::wstring& name);
+    void CheckEditWatches();
+    static std::wstring BuildEditTempPath(int sessionId, const std::wstring& name);
 
     void ExecuteMenuCommand(int id);
     void UpdateSavedMenu();
+    void RebuildMenu();
     LRESULT handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
     static LRESULT CALLBACK MainWndProc(HWND, UINT, WPARAM, LPARAM);
@@ -220,14 +266,62 @@ bool App::Impl::createMain(HINSTANCE hInst, int nCmdShow) {
                             CW_USEDEFAULT, CW_USEDEFAULT, 1280, 800,
                             nullptr, nullptr, hInst, this);
     if (!hwnd_) return false;
-    HMENU menu = LoadMenuW(hInst, MAKEINTRESOURCEW(IDR_MAINMENU));
-    if (menu) SetMenu(hwnd_, menu);
+    RebuildMenu();
     accel_ = LoadAcceleratorsW(hInst, MAKEINTRESOURCEW(IDR_ACCEL));
     createChildren();
     centerWindow();
     ShowWindow(hwnd_, nCmdShow);
     UpdateWindow(hwnd_);
     return true;
+}
+
+
+void App::Impl::RebuildMenu() {
+    if (!hwnd_) return;
+    HMENU root = CreateMenu();
+    auto addSub = [&](const wchar_t* zh, const wchar_t* en) -> HMENU {
+        HMENU sub = CreatePopupMenu();
+        AppendMenuW(root, MF_POPUP, (UINT_PTR)sub, Tr(zh, en));
+        return sub;
+    };
+    HMENU sm = addSub(L"会话(&S)", L"&Session");
+    AppendMenuW(sm, MF_STRING, IDM_SESSION_NEW, Tr(L"新建会话...\tCtrl+Shift+N", L"&New Session...\tCtrl+Shift+N"));
+    AppendMenuW(sm, MF_STRING, IDM_SESSION_MANAGER, Tr(L"会话管理器...\tCtrl+M", L"Session &Manager...\tCtrl+M"));
+    AppendMenuW(sm, MF_SEPARATOR, 0, nullptr);
+    HMENU saved = CreatePopupMenu();
+    AppendMenuW(saved, MF_STRING, IDM_SESSION_MANAGER, Tr(L"(已保存会话)", L"(saved sessions)"));
+    AppendMenuW(sm, MF_POPUP, (UINT_PTR)saved, Tr(L"已保存的会话", L"Saved Sessions"));
+    AppendMenuW(sm, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(sm, MF_STRING, IDM_SESSION_DISCONNECT, Tr(L"断开连接", L"&Disconnect"));
+    AppendMenuW(sm, MF_STRING, IDM_SESSION_RECONNECT, Tr(L"重新连接\tCtrl+Shift+R", L"&Reconnect\tCtrl+Shift+R"));
+    AppendMenuW(sm, MF_STRING, IDM_SESSION_CLOSE, Tr(L"关闭标签页\tCtrl+Shift+W", L"&Close Tab\tCtrl+Shift+W"));
+    AppendMenuW(sm, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(sm, MF_STRING, IDM_SESSION_EXIT, Tr(L"退出(&X)", L"E&xit"));
+
+    HMENU em = addSub(L"编辑(&E)", L"&Edit");
+    AppendMenuW(em, MF_STRING, IDM_EDIT_COPY, Tr(L"复制\tCtrl+Shift+C", L"&Copy\tCtrl+Shift+C"));
+    AppendMenuW(em, MF_STRING, IDM_EDIT_PASTE, Tr(L"粘贴\tCtrl+Shift+V", L"&Paste\tCtrl+Shift+V"));
+    AppendMenuW(em, MF_STRING, IDM_EDIT_SELECTALL, Tr(L"全选", L"Select &All"));
+    AppendMenuW(em, MF_STRING, IDM_EDIT_FIND, Tr(L"查找...\tCtrl+Shift+F", L"&Find...\tCtrl+Shift+F"));
+    AppendMenuW(em, MF_STRING, IDM_EDIT_CLEAR, Tr(L"清除回滚缓冲", L"&Clear Scrollback"));
+
+    HMENU vm = addSub(L"视图(&V)", L"&View");
+    AppendMenuW(vm, MF_STRING, IDM_VIEW_SFTP, Tr(L"显示 SFTP 面板\tF9", L"Show &SFTP Panel\tF9"));
+    AppendMenuW(vm, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(vm, MF_STRING, IDM_VIEW_FONT_INC, Tr(L"增大字体\tCtrl+Plus", L"Font &Bigger\tCtrl+Plus"));
+    AppendMenuW(vm, MF_STRING, IDM_VIEW_FONT_DEC, Tr(L"减小字体\tCtrl+Minus", L"Font &Smaller\tCtrl+Minus"));
+
+    HMENU tm = addSub(L"工具(&T)", L"&Tools");
+    AppendMenuW(tm, MF_STRING, IDM_TOOLS_SETTINGS, Tr(L"设置...", L"&Settings..."));
+    AppendMenuW(tm, MF_STRING, IDM_TOOLS_TOGGLE_LOG, Tr(L"开始/停止会话日志", L"Start/Stop Session Logging"));
+
+    HMENU hm = addSub(L"帮助(&H)", L"&Help");
+    AppendMenuW(hm, MF_STRING, IDM_HELP_ABOUT, Tr(L"关于 KubaTerm", L"&About KubaTerm"));
+
+    HMENU old = GetMenu(hwnd_);
+    SetMenu(hwnd_, root);
+    if (old) DestroyMenu(old);
+    DrawMenuBar(hwnd_);
 }
 
 void App::Impl::createChildren() {
@@ -259,7 +353,7 @@ void App::Impl::createChildren() {
                                  0, 0, 200, 24, hwnd_, (HMENU)(INT_PTR)IDC_QUICK_CONNECT, g_hInst, nullptr);
     if (quickEdit_) {
         if (uiFont_) SendMessageW(quickEdit_, WM_SETFONT, (WPARAM)uiFont_, TRUE);
-        SendMessageW(quickEdit_, EM_SETCUEBANNER, TRUE, (LPARAM)L"Quick connect...");
+        SendMessageW(quickEdit_, EM_SETCUEBANNER, TRUE, (LPARAM)Tr(L"快速连接：user@host 或搜索会话...", L"Quick connect: user@host or filter sessions..."));
         SetWindowLongPtrW(quickEdit_, GWLP_USERDATA, (LONG_PTR)this);
         origQuickProc_ = (WNDPROC)SetWindowLongPtrW(quickEdit_, GWLP_WNDPROC, (LONG_PTR)QuickEditProc);
     }
@@ -278,6 +372,8 @@ void App::Impl::createChildren() {
 
     sftpPanel_ = std::make_unique<SftpPanel>();
     sftpPanel_->create(hwnd_, hwnd_);
+    sftpPanel_->setLocalPaneVisible(config.sftpShowLocal);
+    sftpPanel_->refreshLocalization();
     SetupSftpCallbacks();
     if (sftpPanel_->hwnd()) ShowWindow(sftpPanel_->hwnd(), SW_HIDE);
     showSftp_ = true;
@@ -402,7 +498,7 @@ void App::Impl::UpdateStatusBar() {
     };
     Session* s = ActiveSession();
     if (!s) {
-        setPart(0, L"No session");
+        setPart(0, Tr(L"无会话", L"No session"));
         setPart(1, L"");
         setPart(2, L"");
         setPart(3, L"");
@@ -414,16 +510,16 @@ void App::Impl::UpdateStatusBar() {
     if (s->cfg.proxyType == 1) route += L" [socks5]";
     else if (s->cfg.proxyType == 2) route += L" [http-proxy]";
     std::wstring part0;
-    if (s->connected) part0 = L"Connected: " + s->cfg.username + L"@" + hostPort + route;
-    else if (s->connecting) part0 = L"Connecting: " + s->cfg.username + L"@" + hostPort + route;
-    else part0 = L"Disconnected: " + s->cfg.username + L"@" + hostPort + route;
+    if (s->connected) part0 = std::wstring(Tr(L"已连接：", L"Connected: ")) + s->cfg.username + L"@" + hostPort + route;
+    else if (s->connecting) part0 = std::wstring(Tr(L"连接中：", L"Connecting: ")) + s->cfg.username + L"@" + hostPort + route;
+    else part0 = std::wstring(Tr(L"已断开：", L"Disconnected: ")) + s->cfg.username + L"@" + hostPort + route;
     setPart(0, part0);
     int cols = s->term ? s->term->cols() : 0;
     int rows = s->term ? s->term->rows() : 0;
     setPart(1, std::to_wstring(cols) + L"x" + std::to_wstring(rows) + L"  UTF-8");
-    setPart(2, s->cfg.backspace ? L"BS: ^H (0x08)" : L"BS: ^? (DEL)");
+    setPart(2, s->cfg.backspace ? Tr(L"退格: ^H (0x08)", L"BS: ^H (0x08)") : Tr(L"退格: ^? (DEL)", L"BS: ^? (DEL)"));
     std::wstring sf = s->sf.status;
-    if (sf.empty()) sf = s->sf.connected ? L"SFTP connected" : L"SFTP not connected";
+    if (sf.empty()) sf = s->sf.connected ? Tr(L"SFTP 已连接", L"SFTP connected") : Tr(L"SFTP 未连接", L"SFTP not connected");
     setPart(3, sf);
 }
 
@@ -595,6 +691,18 @@ LRESULT CALLBACK App::Impl::TabWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 // ===========================================================================
 // Sessions / SFTP actions
 // ===========================================================================
+
+static std::wstring SanitizeLogName(std::wstring s) {
+    for (auto& c : s) {
+        if (c == L'<' || c == L'>' || c == L':' || c == L'"' || c == L'/' ||
+            c == L'\\' || c == L'|' || c == L'?' || c == L'*' || c < 0x20) {
+            c = L'_';
+        }
+    }
+    if (s.empty()) s = L"session";
+    return s;
+}
+
 void App::Impl::OpenSession(const SessionConfig& cfg) {
     SessionConfig sc = cfg;
     if (sc.port <= 0 || sc.port > 65535) sc.port = 22;
@@ -628,6 +736,12 @@ void App::Impl::OpenSession(const SessionConfig& cfg) {
         });
     s->term->appendSystem(L"Connecting to " + sc.username + L"@" + sc.host + L":" +
                           std::to_wstring(sc.port) + L" ...");
+    if (sc.logSession || config.autoLogSessions) {
+        s->logPath = BuildLogFilePath(sc);
+        if (s->term->startLogging(s->logPath)) {
+            s->term->appendSystem(std::wstring(Tr(L"正在记录终端日志：", L"Logging terminal output to: ")) + s->logPath);
+        }
+    }
 
     sessions_.push_back(std::move(sp));
     activeIdx_ = (int)sessions_.size() - 1;
@@ -640,6 +754,18 @@ void App::Impl::OpenSession(const SessionConfig& cfg) {
     s->shell = std::make_unique<ShellConnection>(hwnd_, s->id, params);
     s->shell->start();
     FocusActive();
+}
+
+
+std::wstring App::Impl::BuildLogFilePath(const SessionConfig& sc) const {
+    std::wstring folder = config.logFolder.empty() ? JoinPathW(ExeDir(), L"logs") : config.logFolder;
+    SHCreateDirectoryExW(nullptr, folder.c_str(), nullptr);
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    wchar_t stamp[64];
+    swprintf(stamp, 64, L"%04d%02d%02d_%02d%02d%02d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    std::wstring base = SanitizeLogName(sc.name.empty() ? sc.host : sc.name) + L"_" + SanitizeLogName(sc.host);
+    return JoinPathW(folder, base + L"_" + stamp + L".log");
 }
 
 void App::Impl::StartSftp(Session* s) {
@@ -792,6 +918,162 @@ void App::Impl::UpdateSftpPanelForActive() {
     s->sf.busy = (s->sftpPending > 0);
     sftpPanel_->setState(s->sf.connected, s->sf.connecting, s->sf.busy,
                          s->sf.error, s->sf.path, s->sf.entries, s->sf.status);
+    UpdateTransfersPanel(s);
+}
+
+void App::Impl::AddTransferItem(Session* s, int jobId, int kind, const std::wstring& title,
+                                const std::wstring& local, const std::string& remote,
+                                const std::string& remote2, bool isDir, int conflictMode) {
+    if (!s) return;
+    TransferItem t;
+    t.jobId = jobId;
+    t.kind = kind;
+    t.title = title;
+    t.local = local;
+    t.remote = remote;
+    t.remote2 = remote2;
+    t.isDir = isDir;
+    t.conflictMode = conflictMode;
+    t.status = 0;
+    s->sf.transfers.push_back(t);
+    if (s->sf.transfers.size() > 200) s->sf.transfers.erase(s->sf.transfers.begin());
+    UpdateTransfersPanel(s);
+}
+
+void App::Impl::UpdateTransfersPanel(Session* s) {
+    if (!sftpPanel_ || !s) return;
+    if (!IsActive(s)) return;
+    std::vector<SftpTransferView> views;
+    views.reserve(s->sf.transfers.size());
+    for (const auto& t : s->sf.transfers) {
+        SftpTransferView v;
+        v.jobId = t.jobId;
+        v.title = t.title;
+        v.percent = t.percent;
+        std::wstring st;
+        switch (t.status) {
+            case 0: st = Tr(L"排队中", L"Queued"); break;
+            case 1: st = Tr(L"进行中", L"Running"); break;
+            case 2: st = Tr(L"完成", L"Done"); break;
+            case 3: st = Tr(L"失败", L"Failed"); break;
+            case 4: st = Tr(L"已取消", L"Cancelled"); break;
+            default: break;
+        }
+        if (!t.detail.empty() && (t.status == 3 || t.status == 2)) st += L": " + t.detail;
+        v.status = st;
+        views.push_back(std::move(v));
+    }
+    sftpPanel_->setTransfers(views);
+}
+
+void App::Impl::RetryTransfer(Session* s, int jobId) {
+    if (!s || !s->sftp || !s->sf.connected) return;
+    TransferItem* item = nullptr;
+    for (auto& t : s->sf.transfers) {
+        if (t.jobId == jobId) { item = &t; break; }
+    }
+    if (!item) return;
+    if (item->status == 0 || item->status == 1) return;
+    item->status = 0;
+    item->percent = 0;
+    item->detail.clear();
+    int newId = 0;
+    switch (item->kind) {
+        case 0:
+            s->sftpPending++;
+            newId = s->sftp->upload(item->local, item->remote, item->conflictMode);
+            break;
+        case 1:
+            s->sftpPending++;
+            newId = s->sftp->download(item->remote, item->local);
+            break;
+        case 2:
+            s->sftpPending++;
+            newId = s->sftp->downloadDir(item->remote, item->local);
+            break;
+        case 3:
+            s->sftpPending++;
+            newId = s->sftp->mkdir(item->remote);
+            break;
+        case 4:
+            s->sftpPending++;
+            newId = s->sftp->remove(item->remote, item->isDir);
+            break;
+        case 5:
+            s->sftpPending++;
+            newId = s->sftp->rename(item->remote, item->remote2);
+            break;
+        case 6:
+            s->sftpPending++;
+            newId = s->sftp->download(item->remote, item->local);
+            pendingEdits_[newId] = PendingEdit{s->id, item->remote, item->local, item->title};
+            break;
+        default:
+            return;
+    }
+    item->jobId = newId;
+    if (item->kind >= 0 && item->kind <= 2 || item->kind == 6) s->sf.busy = true;
+    UpdateTransfersPanel(s);
+    if (IsActive(s)) UpdateSftpPanelForActive();
+    UpdateStatusBar();
+}
+
+void App::Impl::ClearDoneTransfers(Session* s) {
+    if (!s) return;
+    auto& v = s->sf.transfers;
+    v.erase(std::remove_if(v.begin(), v.end(), [](const TransferItem& t) {
+        return t.status == 2 || t.status == 3 || t.status == 4;
+    }), v.end());
+    UpdateTransfersPanel(s);
+}
+
+std::wstring App::Impl::BuildEditTempPath(int sessionId, const std::wstring& name) {
+    wchar_t tmp[MAX_PATH];
+    DWORD n = GetTempPathW(MAX_PATH, tmp);
+    std::wstring base = (n > 0 && n < MAX_PATH) ? std::wstring(tmp) : ExeDir();
+    std::wstring dir = JoinPathW(JoinPathW(base, L"KubaTerm_edit"), std::to_wstring(sessionId));
+    SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+    return JoinPathW(dir, name);
+}
+
+void App::Impl::EditRemoteFile(Session* s, const std::string& remote, const std::wstring& name) {
+    if (!s || !s->sftp || !s->sf.connected) return;
+    std::wstring local = BuildEditTempPath(s->id, name);
+    int jobId = s->sftp->download(remote, local);
+    s->sftpPending++;
+    s->sf.busy = true;
+    pendingEdits_[jobId] = PendingEdit{s->id, remote, local, name};
+    AddTransferItem(s, jobId, 6, std::wstring(Tr(L"编辑下载 ", L"Edit download ")) + name,
+                    local, remote);
+    s->sf.status = std::wstring(Tr(L"准备编辑 ", L"Preparing edit ")) + name + L"...";
+    if (IsActive(s)) UpdateSftpPanelForActive();
+    UpdateStatusBar();
+}
+
+void App::Impl::CheckEditWatches() {
+    if (editWatches_.empty()) return;
+    for (auto& w : editWatches_) {
+        Session* s = FindSession(w.sessionId);
+        if (!s || !s->sftp || !s->sf.connected) continue;
+        WIN32_FILE_ATTRIBUTE_DATA fad{};
+        if (!GetFileAttributesExW(w.local.c_str(), GetFileExInfoStandard, &fad)) continue;
+        uint64_t size = ((uint64_t)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+        if (CompareFileTime(&fad.ftLastWriteTime, &w.mtime) != 0 || size != w.size) {
+            w.mtime = fad.ftLastWriteTime;
+            w.size = size;
+            int jobId = s->sftp->upload(w.local, w.remote, 0);
+            s->sftpPending++;
+            s->sf.busy = true;
+            AddTransferItem(s, jobId, 0,
+                            std::wstring(Tr(L"上传已编辑文件 ", L"Upload edited ")) +
+                                Utf8ToWide(RemoteBaseName(w.remote)),
+                            w.local, w.remote, "", false, 0);
+            s->sf.status = std::wstring(Tr(L"上传已编辑文件 ", L"Uploading edited ")) +
+                           Utf8ToWide(RemoteBaseName(w.remote)) + L"...";
+            if (IsActive(s)) UpdateSftpPanelForActive();
+            UpdateStatusBar();
+        }
+    }
 }
 
 void App::Impl::SetupSftpCallbacks() {
@@ -806,7 +1088,7 @@ void App::Impl::SetupSftpCallbacks() {
         if (!s) return;
         if (!s->sf.connected || !s->sftp || !s->sftp->isRunning()) {
             if (s->connected) StartSftp(s);
-            else if (s->term) s->term->appendSystem(L"Not connected.");
+            else if (s->term) s->term->appendSystem(Tr(L"未连接。", L"Not connected."));
         } else {
             RequestSftpList(s, s->sf.path.empty() ? "." : s->sf.path);
         }
@@ -814,10 +1096,17 @@ void App::Impl::SetupSftpCallbacks() {
     sftpPanel_->onUpload = [this](const std::wstring& local, const std::string& remote) {
         Session* s = ActiveSession();
         if (!s || !s->sf.connected || !s->sftp) return;
+        DWORD attr = GetFileAttributesW(local.c_str());
+        bool isDir = attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY);
         s->sftpPending++;
         s->sf.busy = true;
-        s->sf.status = L"Uploading " + Utf8ToWide(RemoteBaseName(remote)) + L"...";
-        s->sftp->upload(local, remote);
+        int jobId = s->sftp->upload(local, remote);
+        AddTransferItem(s, jobId, 0,
+                        std::wstring(Tr(isDir ? L"上传文件夹 " : L"上传 ", isDir ? L"Upload folder " : L"Upload ")) +
+                            BaseNameW(local),
+                        local, remote, "", isDir, -1);
+        s->sf.status = std::wstring(Tr(isDir ? L"上传文件夹 " : L"上传 ", isDir ? L"Uploading folder " : L"Uploading ")) +
+                       BaseNameW(local) + L"...";
         if (IsActive(s)) UpdateSftpPanelForActive();
         UpdateStatusBar();
     };
@@ -826,8 +1115,11 @@ void App::Impl::SetupSftpCallbacks() {
         if (!s || !s->sf.connected || !s->sftp) return;
         s->sftpPending++;
         s->sf.busy = true;
-        s->sf.status = L"Downloading " + Utf8ToWide(RemoteBaseName(remote)) + L"...";
-        s->sftp->download(remote, local);
+        int jobId = s->sftp->download(remote, local);
+        AddTransferItem(s, jobId, 1,
+                        std::wstring(Tr(L"下载 ", L"Download ")) + Utf8ToWide(RemoteBaseName(remote)),
+                        local, remote);
+        s->sf.status = std::wstring(Tr(L"下载 ", L"Downloading ")) + Utf8ToWide(RemoteBaseName(remote)) + L"...";
         if (IsActive(s)) UpdateSftpPanelForActive();
         UpdateStatusBar();
     };
@@ -836,15 +1128,19 @@ void App::Impl::SetupSftpCallbacks() {
         if (!s || !s->sf.connected || !s->sftp) return;
         s->sftpPending++;
         s->sf.busy = true;
-        s->sf.status = L"Downloading folder " + Utf8ToWide(RemoteBaseName(remoteDir)) + L"...";
-        s->sftp->downloadDir(remoteDir, localDir);
+        int jobId = s->sftp->downloadDir(remoteDir, localDir);
+        AddTransferItem(s, jobId, 2,
+                        std::wstring(Tr(L"下载文件夹 ", L"Download folder ")) + Utf8ToWide(RemoteBaseName(remoteDir)),
+                        localDir, remoteDir, "", true);
+        s->sf.status = std::wstring(Tr(L"下载文件夹 ", L"Downloading folder ")) +
+                       Utf8ToWide(RemoteBaseName(remoteDir)) + L"...";
         if (IsActive(s)) UpdateSftpPanelForActive();
         UpdateStatusBar();
     };
     sftpPanel_->onCancel = [this]() {
         Session* s = ActiveSession();
         if (!s || !s->sftp) return;
-        s->sf.status = L"Cancelling...";
+        s->sf.status = Tr(L"正在取消...", L"Cancelling...");
         s->sftp->cancel();
         if (IsActive(s)) UpdateSftpPanelForActive();
         UpdateStatusBar();
@@ -854,8 +1150,11 @@ void App::Impl::SetupSftpCallbacks() {
         if (!s || !s->sf.connected || !s->sftp) return;
         s->sftpPending++;
         s->sf.busy = true;
-        s->sf.status = L"Creating folder...";
-        s->sftp->mkdir(path);
+        int jobId = s->sftp->mkdir(path);
+        AddTransferItem(s, jobId, 3,
+                        std::wstring(Tr(L"新建文件夹 ", L"New Folder ")) + Utf8ToWide(RemoteBaseName(path)),
+                        L"", path);
+        s->sf.status = Tr(L"正在创建文件夹...", L"Creating folder...");
         if (IsActive(s)) UpdateSftpPanelForActive();
         UpdateStatusBar();
     };
@@ -864,8 +1163,11 @@ void App::Impl::SetupSftpCallbacks() {
         if (!s || !s->sf.connected || !s->sftp) return;
         s->sftpPending++;
         s->sf.busy = true;
-        s->sf.status = L"Deleting...";
-        s->sftp->remove(path, isDir);
+        int jobId = s->sftp->remove(path, isDir);
+        AddTransferItem(s, jobId, 4,
+                        std::wstring(Tr(L"删除 ", L"Delete ")) + Utf8ToWide(RemoteBaseName(path)),
+                        L"", path, "", isDir);
+        s->sf.status = Tr(L"正在删除...", L"Deleting...");
         if (IsActive(s)) UpdateSftpPanelForActive();
         UpdateStatusBar();
     };
@@ -874,10 +1176,25 @@ void App::Impl::SetupSftpCallbacks() {
         if (!s || !s->sf.connected || !s->sftp) return;
         s->sftpPending++;
         s->sf.busy = true;
-        s->sf.status = L"Renaming...";
-        s->sftp->rename(oldPath, newPath);
+        int jobId = s->sftp->rename(oldPath, newPath);
+        AddTransferItem(s, jobId, 5,
+                        std::wstring(Tr(L"重命名 ", L"Rename ")) + Utf8ToWide(RemoteBaseName(oldPath)),
+                        L"", oldPath, newPath);
+        s->sf.status = Tr(L"正在重命名...", L"Renaming...");
         if (IsActive(s)) UpdateSftpPanelForActive();
         UpdateStatusBar();
+    };
+    sftpPanel_->onEditRemote = [this](const std::string& remote, const std::wstring& name) {
+        Session* s = ActiveSession();
+        EditRemoteFile(s, remote, name);
+    };
+    sftpPanel_->onRetryTransfer = [this](int jobId) {
+        Session* s = ActiveSession();
+        RetryTransfer(s, jobId);
+    };
+    sftpPanel_->onClearDoneTransfers = [this]() {
+        Session* s = ActiveSession();
+        ClearDoneTransfers(s);
     };
 }
 

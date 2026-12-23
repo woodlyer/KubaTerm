@@ -31,7 +31,12 @@ public:
     void selectAll();
     void clearScrollback();
     void resetTerminal();
-    bool findText(const std::wstring& text, bool findNext);
+    bool findText(const std::wstring& text, bool findNext, bool backward = false);
+    void showFindBar();
+    void hideFindBar();
+    bool startLogging(const std::wstring& path);
+    void stopLogging();
+    bool isLogging() const;
 
 private:
     struct Impl;

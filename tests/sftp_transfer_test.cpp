@@ -5,11 +5,17 @@
 #include <fstream>
 
 static std::vector<SftpResult> g_results;
+static int gConflictPolicy = 0;
 
 static LRESULT CALLBACK SinkProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == WM_APP_HOSTKEY_PROMPT) {
         auto* hp = (HostKeyPrompt*)lParam;
         if (hp) hp->accepted = true;
+        return 0;
+    }
+    if (msg == WM_APP_SFTP_CONFLICT) {
+        auto* cp = (SftpConflictPrompt*)lParam;
+        if (cp) { cp->policy = gConflictPolicy; cp->applyAll = true; }
         return 0;
     }
     if (msg == WM_APP_SFTP_RESULT) {
@@ -246,6 +252,60 @@ int wmain() {
         printf("FAIL: cancel: ok=%d msg=%s\n", (int)r.ok, r.message.c_str()); return 1;
     }
     printf("OK: cancel transfer\n");
+
+    // ---- Conflict handling: auto rename / skip / overwrite ----
+    std::wstring conflictLocalSrc = L"D:\\tmp\\kuba_conflict_src.txt";
+    WriteFileAll(conflictLocalSrc, "NEW_AUTO\n");
+    gConflictPolicy = 2;
+    client.upload(conflictLocalSrc, "/exists.txt");
+    if (!WaitResult([](const SftpResult& x) { return x.type == SftpResult::Type::Operation && x.opName == "Upload"; }, r) || !r.ok) {
+        printf("FAIL: conflict auto-rename upload: %s\n", r.message.c_str()); return 1;
+    }
+    std::string tmpc;
+    if (!ReadFileAll(L"D:\\tmp\\kuba_sftp_root\\exists.txt", tmpc) || tmpc != "OLD_REMOTE\n" ||
+        !ReadFileAll(L"D:\\tmp\\kuba_sftp_root\\exists (1).txt", tmpc) || tmpc != "NEW_AUTO\n") {
+        printf("FAIL: conflict auto-rename result\n"); return 1;
+    }
+    printf("OK: conflict auto rename\n");
+
+    WriteFileAll(conflictLocalSrc, "SKIP_CONTENT\n");
+    gConflictPolicy = 1;
+    client.upload(conflictLocalSrc, "/exists.txt");
+    if (!WaitResult([](const SftpResult& x) { return x.type == SftpResult::Type::Operation && x.opName == "Upload"; }, r) || !r.ok ||
+        r.message.find("skipped") == std::string::npos) {
+        printf("FAIL: conflict skip: ok=%d msg=%s\n", (int)r.ok, r.message.c_str()); return 1;
+    }
+    if (!ReadFileAll(L"D:\\tmp\\kuba_sftp_root\\exists.txt", tmpc) || tmpc != "OLD_REMOTE\n") {
+        printf("FAIL: conflict skip modified file\n"); return 1;
+    }
+    printf("OK: conflict skip\n");
+
+    WriteFileAll(conflictLocalSrc, "OVERWRITE\n");
+    gConflictPolicy = 0;
+    client.upload(conflictLocalSrc, "/exists.txt");
+    if (!WaitResult([](const SftpResult& x) { return x.type == SftpResult::Type::Operation && x.opName == "Upload"; }, r) || !r.ok) {
+        printf("FAIL: conflict overwrite\n"); return 1;
+    }
+    if (!ReadFileAll(L"D:\\tmp\\kuba_sftp_root\\exists.txt", tmpc) || tmpc != "OVERWRITE\n") {
+        printf("FAIL: conflict overwrite content\n"); return 1;
+    }
+    printf("OK: conflict overwrite\n");
+
+    // ---- Recursive delete ----
+    std::string delRemote = "/delrec_" + WideToUtf8(pidStr);
+    client.upload(srcDir, delRemote);
+    if (!WaitResult([](const SftpResult& x) { return x.type == SftpResult::Type::Operation && x.opName == "Upload folder"; }, r, 20000) || !r.ok) {
+        printf("FAIL: prep recursive delete upload: %s\n", r.message.c_str()); return 1;
+    }
+    client.remove(delRemote, true);
+    if (!WaitResult([](const SftpResult& x) { return x.type == SftpResult::Type::Operation && x.opName == "Delete"; }, r, 20000) || !r.ok) {
+        printf("FAIL: recursive delete: %s\n", r.message.c_str()); return 1;
+    }
+    std::wstring delDisk = L"D:\\tmp\\kuba_sftp_root\\delrec_" + pidStr;
+    if (GetFileAttributesW(delDisk.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        printf("FAIL: recursive delete left folder on disk\n"); return 1;
+    }
+    printf("OK: recursive delete\n");
 
     client.stop();
     DestroyWindow(sink);

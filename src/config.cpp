@@ -131,6 +131,11 @@ void AppConfig::load() {
             else if (key == "ConfirmClose") confirmClose = atoi(val.c_str()) != 0;
             else if (key == "RightClickPaste") rightClickPaste = atoi(val.c_str()) != 0;
             else if (key == "SftpWidth") sftpWidth = atoi(val.c_str());
+            else if (key == "ThemeName") themeName = DecodeVal(val);
+            else if (key == "Language") language = atoi(val.c_str());
+            else if (key == "AutoLogSessions") autoLogSessions = atoi(val.c_str()) != 0;
+            else if (key == "LogFolder") logFolder = DecodeVal(val);
+            else if (key == "SftpShowLocal") sftpShowLocal = atoi(val.c_str()) != 0;
         } else if (section == "KnownHosts") {
             size_t dot = key.find('.');
             if (dot != std::string::npos) {
@@ -168,6 +173,8 @@ void AppConfig::load() {
     if (sftpWidth > 700) sftpWidth = 700;
     if (fontName.empty()) fontName = L"Consolas";
     if (defaultBackspace != 0 && defaultBackspace != 1) defaultBackspace = 0;
+    if (language != 0 && language != 1) language = 1;
+    if (themeName.empty()) themeName = L"Kuba Dark";
 
     sessions.clear();
     for (auto& kvp : tempSessions) {
@@ -189,6 +196,7 @@ void AppConfig::load() {
         if (sc.backspace != 0 && sc.backspace != 1) sc.backspace = defaultBackspace;
         sc.showSftp = get("showsftp") != L"0";
         sc.useAgent = get("useagent") == L"1";
+        sc.logSession = get("logsession") == L"1";
         sc.proxyType = atoi(WideToUtf8(get("proxytype")).c_str());
         if (sc.proxyType < 0 || sc.proxyType > 2) sc.proxyType = 0;
         sc.proxyHost = get("proxyhost");
@@ -226,6 +234,11 @@ void AppConfig::save() {
     addLine(L"ConfirmClose=" + std::to_wstring(confirmClose ? 1 : 0));
     addLine(L"RightClickPaste=" + std::to_wstring(rightClickPaste ? 1 : 0));
     addLine(L"SftpWidth=" + std::to_wstring(sftpWidth));
+    addLine(L"ThemeName=" + Utf8ToWide(EncodeVal(themeName)));
+    addLine(L"Language=" + std::to_wstring(language));
+    addLine(L"AutoLogSessions=" + std::wstring(autoLogSessions ? L"1" : L"0"));
+    addLine(L"LogFolder=" + Utf8ToWide(EncodeVal(logFolder)));
+    addLine(L"SftpShowLocal=" + std::wstring(sftpShowLocal ? L"1" : L"0"));
 
     addLine(L"");
     addLine(L"[KnownHosts]");
@@ -251,6 +264,7 @@ void AppConfig::save() {
         addLine(L"backspace=" + std::to_wstring(s.backspace));
         addLine(L"showsftp=" + std::wstring(s.showSftp ? L"1" : L"0"));
         addLine(L"useagent=" + std::wstring(s.useAgent ? L"1" : L"0"));
+        addLine(L"logsession=" + std::wstring(s.logSession ? L"1" : L"0"));
         addLine(L"proxytype=" + std::to_wstring(s.proxyType));
         addLine(L"proxyhost=" + Utf8ToWide(EncodeVal(s.proxyHost)));
         addLine(L"proxyport=" + std::to_wstring(s.proxyPort));

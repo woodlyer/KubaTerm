@@ -26,6 +26,7 @@ struct SftpResult {
     std::vector<SftpEntry> entries;
     uint64_t done = 0;
     uint64_t total = 0;
+    int jobId = 0;
 };
 
 class SftpClient {
@@ -36,13 +37,13 @@ public:
     void start();
     void stop();
 
-    void list(const std::string& path);
-    void download(const std::string& remote, const std::wstring& local);
-    void downloadDir(const std::string& remoteDir, const std::wstring& localDir);
-    void upload(const std::wstring& local, const std::string& remote);
-    void mkdir(const std::string& path);
-    void remove(const std::string& path, bool isDir);
-    void rename(const std::string& oldPath, const std::string& newPath);
+    int list(const std::string& path);
+    int download(const std::string& remote, const std::wstring& local);
+    int downloadDir(const std::string& remoteDir, const std::wstring& localDir);
+    int upload(const std::wstring& local, const std::string& remote, int conflictMode = -1);
+    int mkdir(const std::string& path);
+    int remove(const std::string& path, bool isDir);
+    int rename(const std::string& oldPath, const std::string& newPath);
     void cancel();
 
     bool isRunning() const { return running_.load(); }
@@ -50,6 +51,8 @@ public:
 private:
     struct Job {
         enum Type { List, Download, DownloadDir, Upload, Mkdir, Remove, Rename } type;
+        int id = 0;
+        int conflictMode = -1; // -1 ask, 0 overwrite, 1 skip, 2 auto rename
         std::string remote;
         std::string remote2;
         std::wstring local;
@@ -57,7 +60,7 @@ private:
     };
 
     void run();
-    void enqueue(const Job& j);
+    int enqueue(Job j);
     void postResult(std::unique_ptr<SftpResult> r);
 
     HWND hwnd_;
@@ -69,4 +72,5 @@ private:
     std::mutex qmutex_;
     std::condition_variable qcv_;
     std::deque<Job> queue_;
+    int nextJobId_ = 1;
 };

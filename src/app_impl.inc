@@ -15,6 +15,7 @@ static void AppLog(const std::wstring& s) {
 
 int App::Impl::run(HINSTANCE hInst, int nCmdShow) {
     config.load();
+    SetUiLanguage(config.language);
     showSftp_ = true;
     sidebarTab_ = 0;
     sftpWidth_ = std::max(200, config.sftpWidth);
@@ -183,7 +184,7 @@ void App::Impl::PaintSessionsList(HDC dc, const RECT& rc) {
     // Header: "User sessions"
     RECT hdr{8, 6, rc.right - 6, 28};
     SetTextColor(dc, RGB(40, 48, 60));
-    DrawTextW(dc, L"User sessions", -1, &hdr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(dc, Tr(L"用户会话", L"User sessions"), -1, &hdr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     auto items = FilteredSavedIndices();
     int y = 30;
@@ -257,12 +258,12 @@ void App::Impl::OnSessionsClick(int x, int y, bool dblClick, bool rightClick) {
         HMENU menu = CreatePopupMenu();
         if (!menu) return;
         if (hitIdx >= 0) {
-            AppendMenuW(menu, MF_STRING, 1, L"Connect");
-            AppendMenuW(menu, MF_STRING, 2, L"Edit session...");
-            AppendMenuW(menu, MF_STRING, 3, L"Delete session");
+            AppendMenuW(menu, MF_STRING, 1, Tr(L"连接", L"Connect"));
+            AppendMenuW(menu, MF_STRING, 2, Tr(L"编辑会话...", L"Edit session..."));
+            AppendMenuW(menu, MF_STRING, 3, Tr(L"删除会话", L"Delete session"));
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         }
-        AppendMenuW(menu, MF_STRING, 4, L"New session...");
+        AppendMenuW(menu, MF_STRING, 4, Tr(L"新建会话...", L"New session..."));
         POINT pt{x, y};
         ClientToScreen(sessionsWnd_, &pt);
         SetForegroundWindow(hwnd_);
@@ -277,7 +278,7 @@ void App::Impl::OnSessionsClick(int x, int y, bool dblClick, bool rightClick) {
             }
             RefreshSidebar();
         } else if (cmd == 3 && hitIdx >= 0) {
-            std::wstring msg = L"Delete saved session \"" + config.sessions[(size_t)hitIdx].name + L"\"?";
+            std::wstring msg = std::wstring(Tr(L"删除已保存会话 \"", L"Delete saved session \"")) + config.sessions[(size_t)hitIdx].name + L"\"?";
             if (MessageBoxW(hwnd_, msg.c_str(), L"KubaTerm", MB_YESNO | MB_ICONQUESTION) == IDYES) {
                 config.sessions.erase(config.sessions.begin() + hitIdx);
                 selectedSavedIdx_ = -1;
@@ -385,9 +386,9 @@ void App::Impl::OnShellState(ShellStateMsg* msg) {
         if (s->term) {
             s->term->setConnected(false);
             if (!msg->message.empty())
-                s->term->appendSystem(L"Connection closed: " + Utf8ToWide(msg->message));
+                s->term->appendSystem(std::wstring(Tr(L"连接已关闭：", L"Connection closed: ")) + Utf8ToWide(msg->message));
             else
-                s->term->appendSystem(L"Connection closed.");
+                s->term->appendSystem(Tr(L"连接已关闭。", L"Connection closed."));
         }
         StopSftp(s);
         UpdateTabBar();
@@ -399,7 +400,7 @@ void App::Impl::OnShellState(ShellStateMsg* msg) {
         s->connecting = false;
         if (s->term) {
             s->term->setConnected(false);
-            s->term->appendSystem(L"SSH error: " + Utf8ToWide(msg->message));
+            s->term->appendSystem(std::wstring(Tr(L"SSH 错误：", L"SSH error: ")) + Utf8ToWide(msg->message));
         }
         StopSftp(s);
         UpdateTabBar();
@@ -420,6 +421,14 @@ void App::Impl::OnSftpResult(SftpResult* r) {
     if (!s || !s->sftp) return;
     if (r->type == SftpResult::Type::State && !r->ok) AppLog(L"sftp error=" + Utf8ToWide(r->message));
 
+    auto findTransfer = [&](int jobId) -> TransferItem* {
+        if (jobId <= 0) return nullptr;
+        for (auto& t : s->sf.transfers) {
+            if (t.jobId == jobId) return &t;
+        }
+        return nullptr;
+    };
+
     switch (r->type) {
         case SftpResult::Type::State: {
             if (r->ok) {
@@ -427,7 +436,7 @@ void App::Impl::OnSftpResult(SftpResult* r) {
                 s->sf.connecting = false;
                 s->sf.error.clear();
                 if (!r->path.empty()) s->sf.path = r->path;
-                s->sf.status = L"Connected";
+                s->sf.status = Tr(L"已连接", L"Connected");
                 s->sftpPending = 0;
             } else {
                 bool wasConnecting = s->sf.connecting;
@@ -435,9 +444,10 @@ void App::Impl::OnSftpResult(SftpResult* r) {
                 s->sf.connecting = false;
                 s->sf.error = r->message;
                 s->sftpPending = 0;
-                s->sf.status = wasConnecting ? L"SFTP connection failed" : L"SFTP disconnected";
+                s->sf.status = wasConnecting ? Tr(L"SFTP 连接失败", L"SFTP connection failed")
+                                             : Tr(L"SFTP 已断开", L"SFTP disconnected");
                 if (wasConnecting && !r->message.empty() && s->term) {
-                    s->term->appendSystem(L"SFTP: " + Utf8ToWide(r->message));
+                    s->term->appendSystem(std::wstring(Tr(L"SFTP：", L"SFTP: ")) + Utf8ToWide(r->message));
                 }
             }
             break;
@@ -450,16 +460,56 @@ void App::Impl::OnSftpResult(SftpResult* r) {
                 s->sf.entries = r->entries;
                 s->sf.error.clear();
                 s->sf.status = Utf8ToWide(r->path) + L"  (" +
-                               std::to_wstring(r->entries.size()) + L" items)";
+                               std::to_wstring(r->entries.size()) +
+                               Tr(L" 项)", L" items)");
             } else {
                 s->sf.error = r->message;
-                s->sf.status = L"SFTP error: " + Utf8ToWide(r->message);
+                s->sf.status = std::wstring(Tr(L"SFTP 错误：", L"SFTP error: ")) + Utf8ToWide(r->message);
             }
             s->sf.busy = (s->sftpPending > 0);
             break;
         }
         case SftpResult::Type::Operation: {
             if (s->sftpPending > 0) --s->sftpPending;
+            if (TransferItem* item = findTransfer(r->jobId)) {
+                if (r->ok) {
+                    item->status = 2;
+                    item->percent = 100;
+                    item->detail.clear();
+                } else if (r->message == "Transfer cancelled") {
+                    item->status = 4;
+                    item->detail.clear();
+                } else {
+                    item->status = 3;
+                    item->detail = Utf8ToWide(r->message);
+                }
+            }
+            auto pit = pendingEdits_.find(r->jobId);
+            if (pit != pendingEdits_.end()) {
+                if (r->ok) {
+                    PendingEdit pe = pit->second;
+                    pendingEdits_.erase(pit);
+                    ShellExecuteW(nullptr, L"open", pe.local.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    EditWatch w;
+                    w.sessionId = pe.sessionId;
+                    w.remote = pe.remote;
+                    w.local = pe.local;
+                    WIN32_FILE_ATTRIBUTE_DATA fad{};
+                    if (GetFileAttributesExW(w.local.c_str(), GetFileExInfoStandard, &fad)) {
+                        w.mtime = fad.ftLastWriteTime;
+                        w.size = ((uint64_t)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+                    }
+                    editWatches_.push_back(w);
+                    SetTimer(hwnd_, 3, 1500, nullptr);
+                    if (s->term) {
+                        s->term->appendSystem(
+                            std::wstring(Tr(L"已打开文件进行编辑，保存后会自动上传：", L"Editing file; saved changes will be uploaded automatically: ")) +
+                            Utf8ToWide(pe.remote));
+                    }
+                } else {
+                    pendingEdits_.erase(pit);
+                }
+            }
             if (r->ok) {
                 s->sf.status = Utf8ToWide(r->message);
                 bool isDownload = r->opName.rfind("Download", 0) == 0;
@@ -468,11 +518,12 @@ void App::Impl::OnSftpResult(SftpResult* r) {
                     s->sftp->list(s->sf.path.empty() ? "." : s->sf.path);
                 }
             } else if (r->message == "Transfer cancelled") {
-                s->sf.status = L"Transfer cancelled";
+                s->sf.status = Tr(L"传输已取消", L"Transfer cancelled");
             } else {
-                s->sf.status = L"Error: " + Utf8ToWide(r->message);
+                s->sf.status = std::wstring(Tr(L"错误：", L"Error: ")) + Utf8ToWide(r->message);
             }
             s->sf.busy = (s->sftpPending > 0);
+            UpdateTransfersPanel(s);
             break;
         }
         case SftpResult::Type::Progress: {
@@ -482,6 +533,12 @@ void App::Impl::OnSftpResult(SftpResult* r) {
             if (r->total > 0) pct = (int)((r->done * 100ULL) / r->total);
             s->sf.status = op + L" " + fn + L"  " + std::to_wstring(pct) + L"% (" +
                            FormatSize(r->done) + L" / " + FormatSize(r->total) + L")";
+            if (TransferItem* item = findTransfer(r->jobId)) {
+                item->status = 1;
+                item->percent = pct;
+                item->detail = fn;
+                UpdateTransfersPanel(s);
+            }
             break;
         }
     }
@@ -489,15 +546,22 @@ void App::Impl::OnSftpResult(SftpResult* r) {
     UpdateStatusBar();
 }
 
+void App::Impl::OnConflictPrompt(SftpConflictPrompt* p) {
+    if (!p) return;
+    if (!ShowConflictDialog(hwnd_, *p)) {
+        p->cancelled = true;
+    }
+}
+
 void App::Impl::OnHostKeyPrompt(HostKeyPrompt* p) {
-    std::wstring title = p->isNew ? L"Host Key Verification (new host)"
-                                  : L"WARNING: Host Key Has Changed!";
+    std::wstring title = p->isNew ? Tr(L"主机密钥验证（新主机）", L"Host Key Verification (new host)")
+                                  : Tr(L"警告：主机密钥已变更！", L"WARNING: Host Key Has Changed!");
     std::wstring body;
-    body += L"Host: ";
+    body += Tr(L"主机：", L"Host: ");
     body += p->host + L":" + std::to_wstring(p->port) + L"\n";
     body += L"Fingerprint: " + p->fingerprint + L"\n\n";
     if (p->isNew) {
-        body += L"This host is not in your known hosts list. Do you trust this host key and want to continue connecting?";
+        body += Tr(L"该主机尚未保存在已知主机列表中。是否信任此主机密钥并继续连接？", L"This host is not in your known hosts list. Do you trust this host key and want to continue connecting?");
     } else {
         body += L"The host key does not match the stored key. Someone could be intercepting the connection (man-in-the-middle attack).\n\nDo you really want to continue and replace the stored key?";
     }
@@ -519,7 +583,7 @@ void App::Impl::UpdateSavedMenu() {
     if (saved) {
         while (GetMenuItemCount(saved) > 0) DeleteMenu(saved, 0, MF_BYPOSITION);
         if (config.sessions.empty()) {
-            AppendMenuW(saved, MF_STRING | MF_GRAYED, 0, L"(no saved sessions)");
+            AppendMenuW(saved, MF_STRING | MF_GRAYED, 0, Tr(L"(无已保存会话)", L"(no saved sessions)"));
         } else {
             for (int i = 0; i < (int)config.sessions.size() && i < 500; ++i) {
                 AppendMenuW(saved, MF_STRING, IDM_SESSION_SAVED_BASE + i,
@@ -572,14 +636,19 @@ void App::Impl::ExecuteMenuCommand(int id) {
             if (s && s->term) s->term->selectAll();
             break;
         case IDM_EDIT_FIND:
+            if (s && s->term) s->term->showFindBar();
+            break;
+        case IDM_TOOLS_TOGGLE_LOG:
             if (s && s->term) {
-                std::wstring q = lastFind_;
-                if (InputBox(hwnd_, L"Find", L"Find text (Enter finds next occurrence):", q)) {
-                    q = TrimW(q);
-                    if (!q.empty()) {
-                        bool next = (q == lastFind_);
-                        lastFind_ = q;
-                        if (!s->term->findText(q, next)) MessageBeep(MB_OK);
+                if (s->term->isLogging()) {
+                    s->term->stopLogging();
+                    s->term->appendSystem(Tr(L"已停止记录终端日志。", L"Terminal logging stopped."));
+                } else {
+                    if (s->logPath.empty()) s->logPath = BuildLogFilePath(s->cfg);
+                    if (s->term->startLogging(s->logPath)) {
+                        s->term->appendSystem(std::wstring(Tr(L"开始记录终端日志：", L"Logging terminal output to: ")) + s->logPath);
+                    } else {
+                        s->term->appendSystem(Tr(L"无法创建日志文件。", L"Cannot create log file."));
                     }
                 }
             }
@@ -589,6 +658,7 @@ void App::Impl::ExecuteMenuCommand(int id) {
             break;
         case IDM_VIEW_SFTP: {
             showSftp_ = !showSftp_;
+            if (showSftp_) sidebarTab_ = 1;
             Session* a = ActiveSession();
             if (showSftp_ && a && a->connected && a->wantSftp && (!a->sftp || !a->sftp->isRunning())) {
                 StartSftp(a);
@@ -609,8 +679,19 @@ void App::Impl::ExecuteMenuCommand(int id) {
         }
         case IDM_TOOLS_SETTINGS:
             if (ShowSettingsDialog(hwnd_, config)) {
+                SetUiLanguage(config.language);
+                RebuildMenu();
+                if (sftpPanel_) {
+                    sftpPanel_->refreshLocalization();
+                    sftpPanel_->setLocalPaneVisible(config.sftpShowLocal);
+                }
                 UpdateAllTerminals();
                 UpdateSftpPanelForActive();
+                RefreshSidebar();
+                UpdateStatusBar();
+                UpdateTabBar();
+                UpdateWindowTitle();
+                InvalidateRect(hwnd_, nullptr, TRUE);
                 Layout();
             }
             break;
@@ -664,7 +745,7 @@ LRESULT App::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                         RECT r = termR;
                         r.top += 180;
                         r.bottom = r.top + 80;
-                        DrawTextW(dc, L"Double-click a session on the left, type in Quick connect, or click + to start.", -1, &r, DT_CENTER | DT_WORDBREAK);
+                        DrawTextW(dc, Tr(L"双击左侧会话、在快速连接中输入 user@host，或通过菜单新建会话。", L"Double-click a session on the left, type in Quick connect, or click + to start."), -1, &r, DT_CENTER | DT_WORDBREAK);
                         SelectObject(dc, old);
                     }
                 }
@@ -711,6 +792,18 @@ LRESULT App::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             auto* p = (HostKeyPrompt*)lParam;
             if (p) OnHostKeyPrompt(p);
             return 0;
+        }
+        case WM_APP_SFTP_CONFLICT: {
+            auto* p = (SftpConflictPrompt*)lParam;
+            if (p) OnConflictPrompt(p);
+            return 0;
+        }
+        case WM_TIMER: {
+            if (wParam == 3) {
+                CheckEditWatches();
+                return 0;
+            }
+            break;
         }
         case WM_LBUTTONDOWN: {
             int x = GET_X_LPARAM(lParam);

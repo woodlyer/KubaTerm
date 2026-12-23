@@ -12,6 +12,7 @@ struct SessionConfig {
     int backspace = 0;      // 0 = send DEL (0x7F), 1 = send BS (0x08 / ^H)
     bool showSftp = true;
     bool useAgent = false;  // authenticate via SSH agent (Pageant / OpenSSH ssh-agent)
+    bool logSession = false;
 
     // Proxy (SOCKS5 or HTTP CONNECT) used to reach the jump host, or the target if no jump host
     int proxyType = 0;      // 0 = none, 1 = SOCKS5, 2 = HTTP CONNECT
@@ -41,6 +42,11 @@ struct AppConfig {
     bool confirmClose = true;
     bool rightClickPaste = false;
     int sftpWidth = 260;
+    std::wstring themeName = L"Kuba Dark";
+    int language = 1; // 1 = Chinese, 0 = English
+    bool autoLogSessions = false;
+    std::wstring logFolder;
+    bool sftpShowLocal = true;
 
     std::map<std::wstring, std::wstring> knownHosts; // "host:port" -> fingerprint hex
     std::vector<SessionConfig> sessions;

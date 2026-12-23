@@ -303,7 +303,7 @@ void Terminal::Impl::paint(const RECT& rc) {
             uint32_t fg = ResolveStyleColor(st.fg, colors, defFg);
             uint32_t bg = ResolveStyleColor(st.bg, colors, defBg);
             if (st.flags & gvt::StyleFlagInverse) std::swap(fg, bg);
-            if (sel) bg = kSelBg;
+            if (sel) bg = selBg_;
             if (showCursor && r == cursor.viewport_y && c == cursor.viewport_x && cursor.visual_style == 0) {
                 fg = defBg;
                 bg = cursorColor;

@@ -2,6 +2,13 @@
 #include "common.h"
 #include "sftp_client.h"
 
+struct SftpTransferView {
+    int jobId = 0;
+    std::wstring title;
+    std::wstring status;
+    int percent = 0;
+};
+
 class SftpPanel {
 public:
     SftpPanel();
@@ -15,6 +22,9 @@ public:
                   const std::string& path, const std::vector<SftpEntry>& entries,
                   const std::wstring& status);
     void setStatus(const std::wstring& status);
+    void setTransfers(const std::vector<SftpTransferView>& items);
+    void setLocalPaneVisible(bool visible);
+    void refreshLocalization();
 
     // Bound to the active session by the main window
     std::function<void(const std::string& path)> onNavigate;
@@ -26,6 +36,9 @@ public:
     std::function<void(const std::string& path)> onMkdir;
     std::function<void(const std::string& path, bool isDir)> onDelete;
     std::function<void(const std::string& oldPath, const std::string& newPath)> onRename;
+    std::function<void(const std::string& remote, const std::wstring& name)> onEditRemote;
+    std::function<void(int jobId)> onRetryTransfer;
+    std::function<void()> onClearDoneTransfers;
 
 private:
     struct Impl;

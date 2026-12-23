@@ -130,6 +130,16 @@ struct Terminal::Impl {
     intptr_t gestRelease_ = 0;
     intptr_t search_ = 0;
 
+    HWND findEdit_ = nullptr;
+    HWND findPrev_ = nullptr;
+    HWND findNext_ = nullptr;
+    HWND findClose_ = nullptr;
+    bool findVisible_ = false;
+
+    FILE* logFile_ = nullptr;
+    std::string logLine_;
+    int logEscState_ = 0;
+
     int cols_ = 80;
     int rows_ = 24;
     int scrollbackMax_ = 2000;
@@ -146,6 +156,8 @@ struct Terminal::Impl {
     // --- Direct2D / DirectWrite rendering state ---
     std::wstring fontName_ = L"Consolas";
     int fontHeight_ = 16;
+    std::wstring themeName_ = L"Kuba Dark";
+    uint32_t selBg_ = kSelBg;
     UINT dpi_ = 96;
     ID2D1HwndRenderTarget* rt_ = nullptr;
     ID2D1SolidColorBrush* brush_ = nullptr;
@@ -235,8 +247,16 @@ struct Terminal::Impl {
     void copySelectionToClipboard();
     void pasteFromClipboard();
     void showContextMenu(int screenX, int screenY);
-    bool findText(const std::wstring& text, bool findNext);
+    bool findText(const std::wstring& text, bool findNext, bool backward = false);
+    void showFindBar();
+    void hideFindBar();
+    void layoutFindBar();
+    bool startLogging(const std::wstring& path);
+    void stopLogging();
+    void logFeed(const std::string& data);
+    void flushLogLine();
 
+    static LRESULT CALLBACK FindEditSubclass(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR ref);
     static void OnWritePty(intptr_t terminal, intptr_t userdata, const uint8_t* data, size_t len);
     static void OnBell(intptr_t terminal, intptr_t userdata);
     static uint8_t OnSizeQuery(intptr_t terminal, intptr_t userdata, gvt::SizeReport* out);
@@ -274,6 +294,8 @@ void Terminal::applyConfig(const AppConfig& cfg) {
     impl_->scrollbackMax_ = std::max(100, cfg.scrollback);
     impl_->copyOnSelect_ = cfg.copyOnSelect;
     impl_->rightClickPaste_ = cfg.rightClickPaste;
+    impl_->themeName_ = cfg.themeName;
+    impl_->applyGhosttyTheme();
     impl_->applyScrollbackLimit();
     impl_->loadFonts();
     impl_->recalcSize();
@@ -290,7 +312,12 @@ void Terminal::pasteClipboard() { impl_->pasteFromClipboard(); }
 void Terminal::selectAll() { impl_->selectAll(); }
 void Terminal::clearScrollback() { impl_->clearScrollback(); }
 void Terminal::resetTerminal() { impl_->resetTerminal(); }
-bool Terminal::findText(const std::wstring& text, bool findNext) { return impl_->findText(text, findNext); }
+bool Terminal::findText(const std::wstring& text, bool findNext, bool backward) { return impl_->findText(text, findNext, backward); }
+void Terminal::showFindBar() { impl_->showFindBar(); }
+void Terminal::hideFindBar() { impl_->hideFindBar(); }
+bool Terminal::startLogging(const std::wstring& path) { return impl_->startLogging(path); }
+void Terminal::stopLogging() { impl_->stopLogging(); }
+bool Terminal::isLogging() const { return impl_->logFile_ != nullptr; }
 
 // ===========================================================================
 // Ghostty VT lifecycle & callbacks
@@ -373,15 +400,24 @@ void Terminal::Impl::freeGhostty() {
 
 void Terminal::Impl::applyGhosttyTheme() {
     if (!term_ || !vt_) return;
-    gvt::Rgb fg = gvt::Rgb::fromU32(kDefFg);
-    gvt::Rgb bg = gvt::Rgb::fromU32(kDefBg);
-    gvt::Rgb cur = gvt::Rgb::fromU32(kDefFg);
+    const TerminalTheme* theme = FindTheme(themeName_);
+    uint32_t fgU = theme ? theme->fg : kDefFg;
+    uint32_t bgU = theme ? theme->bg : kDefBg;
+    uint32_t curU = theme ? theme->cursor : kDefFg;
+    selBg_ = theme ? theme->selection : kSelBg;
+    gvt::Rgb fg = gvt::Rgb::fromU32(fgU);
+    gvt::Rgb bg = gvt::Rgb::fromU32(bgU);
+    gvt::Rgb cur = gvt::Rgb::fromU32(curU);
     vt_->terminal_set(term_, gvt::TerminalOptColorForeground, &fg);
     vt_->terminal_set(term_, gvt::TerminalOptColorBackground, &bg);
     vt_->terminal_set(term_, gvt::TerminalOptColorCursor, &cur);
     gvt::Rgb palette[256];
     vt_->color_palette_default(palette);
+    if (theme) {
+        for (int i = 0; i < 16; ++i) palette[i] = gvt::Rgb::fromU32(theme->palette[i]);
+    }
     vt_->terminal_set(term_, gvt::TerminalOptColorPalette, palette);
+    invalidateAll();
 }
 
 void Terminal::Impl::applyScrollbackLimit() {
@@ -426,6 +462,15 @@ bool Terminal::Impl::createWindow(HWND parent, HWND notify, int sid) {
                             0, 0, 640, 400, parent, nullptr, g_hInst, this);
     if (!hwnd_) return false;
 
+    findEdit_ = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL | WS_TABSTOP,
+                                0, 0, 160, 24, hwnd_, (HMENU)(INT_PTR)30001, g_hInst, nullptr);
+    findPrev_ = CreateWindowExW(0, L"BUTTON", L"▲", WS_CHILD | BS_PUSHBUTTON | WS_TABSTOP,
+                                0, 0, 24, 24, hwnd_, (HMENU)(INT_PTR)30002, g_hInst, nullptr);
+    findNext_ = CreateWindowExW(0, L"BUTTON", L"▼", WS_CHILD | BS_PUSHBUTTON | WS_TABSTOP,
+                                0, 0, 24, 24, hwnd_, (HMENU)(INT_PTR)30003, g_hInst, nullptr);
+    findClose_ = CreateWindowExW(0, L"BUTTON", L"×", WS_CHILD | BS_PUSHBUTTON | WS_TABSTOP,
+                                0, 0, 24, 24, hwnd_, (HMENU)(INT_PTR)30004, g_hInst, nullptr);
+    if (findEdit_) SetWindowSubclass(findEdit_, FindEditSubclass, 10, (DWORD_PTR)this);
     cols_ = 80;
     rows_ = 24;
     dpi_ = GetWindowDpiSafe(hwnd_);
@@ -440,6 +485,7 @@ bool Terminal::Impl::createWindow(HWND parent, HWND notify, int sid) {
 }
 
 void Terminal::Impl::destroyWindow() {
+    stopLogging();
     if (hwnd_) {
         KillTimer(hwnd_, 1);
         KillTimer(hwnd_, 2);
@@ -502,6 +548,7 @@ void Terminal::Impl::sniffOsc(const std::string& data) {
 
 void Terminal::Impl::feed(const std::string& data) {
     if (data.empty() || !term_ || !vt_) return;
+    if (logFile_) logFeed(data);
     sniffOsc(data);
     vt_->terminal_vt_write(term_, reinterpret_cast<const uint8_t*>(data.data()), data.size());
     scrollbarDirty_ = true;
@@ -866,7 +913,7 @@ void Terminal::Impl::pasteFromClipboard() {
     }
 }
 
-bool Terminal::Impl::findText(const std::wstring& text, bool findNext) {
+bool Terminal::Impl::findText(const std::wstring& text, bool findNext, bool backward) {
     if (!term_ || !vt_) return false;
     std::string needle = WideToUtf8(text);
     if (!search_) {
@@ -886,7 +933,8 @@ bool Terminal::Impl::findText(const std::wstring& text, bool findNext) {
     }
     vt_->search_run(search_);
     gvt::Selection match{};
-    bool ok = (vt_->search_select_next(search_) == gvt::Success &&
+    int selRc = backward ? vt_->search_select_prev(search_) : vt_->search_select_next(search_);
+    bool ok = (selRc == gvt::Success &&
                vt_->search_get(search_, gvt::SearchDataSelectedMatch, &match) == gvt::Success);
     vt_->terminal_set(term_, gvt::TerminalOptSelection, ok ? &match : nullptr);
     updateScrollbar();
@@ -894,14 +942,149 @@ bool Terminal::Impl::findText(const std::wstring& text, bool findNext) {
     return ok;
 }
 
+
+LRESULT CALLBACK Terminal::Impl::FindEditSubclass(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR ref) {
+    auto* self = reinterpret_cast<Impl*>(ref);
+    if (self && msg == WM_KEYDOWN && wParam == VK_RETURN) {
+        wchar_t buf[512];
+        buf[0] = 0;
+        GetWindowTextW(hwnd, buf, 512);
+        std::wstring q = buf;
+        if (!q.empty()) {
+            bool backward = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            if (!self->findText(q, true, backward)) MessageBeep(MB_OK);
+        }
+        return 0;
+    }
+    if (self && msg == WM_KEYDOWN && wParam == VK_ESCAPE) {
+        self->hideFindBar();
+        return 0;
+    }
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, FindEditSubclass, 10);
+    return DefSubclassProc(hwnd, msg, wParam, lParam);
+}
+
+void Terminal::Impl::layoutFindBar() {
+    if (!hwnd_ || !findEdit_ || !findVisible_) return;
+    RECT rc{};
+    GetClientRect(hwnd_, &rc);
+    int w = std::min(380, std::max(200, (int)rc.right - 24));
+    int h = 26;
+    int x = rc.right - w - 10;
+    int y = 6;
+    int bw = 26;
+    int editW = std::max(60, w - 3 * bw - 8);
+    MoveWindow(findEdit_, x, y, editW, h, TRUE);
+    int bx = x + editW + 4;
+    MoveWindow(findPrev_, bx, y, bw, h, TRUE); bx += bw;
+    MoveWindow(findNext_, bx, y, bw, h, TRUE); bx += bw;
+    MoveWindow(findClose_, bx, y, bw, h, TRUE);
+}
+
+void Terminal::Impl::showFindBar() {
+    if (!findEdit_) return;
+    findVisible_ = true;
+    layoutFindBar();
+    std::wstring q = searchNeedle_.empty() ? L"" : Utf8ToWide(searchNeedle_);
+    SetWindowTextW(findEdit_, q.c_str());
+    SendMessageW(findEdit_, EM_SETSEL, 0, -1);
+    ShowWindow(findEdit_, SW_SHOW);
+    ShowWindow(findPrev_, SW_SHOW);
+    ShowWindow(findNext_, SW_SHOW);
+    ShowWindow(findClose_, SW_SHOW);
+    SetFocus(findEdit_);
+}
+
+void Terminal::Impl::hideFindBar() {
+    if (!findEdit_) return;
+    findVisible_ = false;
+    ShowWindow(findEdit_, SW_HIDE);
+    ShowWindow(findPrev_, SW_HIDE);
+    ShowWindow(findNext_, SW_HIDE);
+    ShowWindow(findClose_, SW_HIDE);
+    if (hwnd_) SetFocus(hwnd_);
+    invalidateAll();
+}
+
+bool Terminal::Impl::startLogging(const std::wstring& path) {
+    stopLogging();
+    if (_wfopen_s(&logFile_, path.c_str(), L"ab") != 0 || !logFile_) return false;
+    logEscState_ = 0;
+    logLine_.clear();
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    char hdr[160];
+    sprintf(hdr, "=== KubaTerm terminal log %04d-%02d-%02d %02d:%02d:%02d ===\n",
+            st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    fwrite(hdr, 1, strlen(hdr), logFile_);
+    fflush(logFile_);
+    return true;
+}
+
+void Terminal::Impl::stopLogging() {
+    if (!logFile_) return;
+    flushLogLine();
+    fclose(logFile_);
+    logFile_ = nullptr;
+    logEscState_ = 0;
+    logLine_.clear();
+}
+
+void Terminal::Impl::flushLogLine() {
+    if (!logFile_) return;
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    char ts[64];
+    sprintf(ts, "[%04d-%02d-%02d %02d:%02d:%02d] ",
+            st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    fwrite(ts, 1, strlen(ts), logFile_);
+    if (!logLine_.empty()) fwrite(logLine_.data(), 1, logLine_.size(), logFile_);
+    fputc('\n', logFile_);
+    fflush(logFile_);
+    logLine_.clear();
+}
+
+void Terminal::Impl::logFeed(const std::string& data) {
+    if (!logFile_) return;
+    for (unsigned char b : data) {
+        if (logEscState_ == 0) {
+            if (b == 0x1B) logEscState_ = 1;
+            else if (b == 0x08) {
+                while (!logLine_.empty() && ((unsigned char)logLine_.back() & 0xC0) == 0x80) logLine_.pop_back();
+                if (!logLine_.empty()) logLine_.pop_back();
+            } else if (b == 0x0A) {
+                flushLogLine();
+            } else if (b == 0x0D || b == 0x07) {
+                // ignore CR and BEL
+            } else if (b == '\t') {
+                logLine_ += "    ";
+            } else if (b >= 0x20 && b != 0x7F) {
+                logLine_.push_back((char)b);
+            }
+        } else if (logEscState_ == 1) {
+            if (b == '[') logEscState_ = 2;
+            else if (b == ']') logEscState_ = 3;
+            else if (b == 0x1B) logEscState_ = 1;
+            else logEscState_ = 0;
+        } else if (logEscState_ == 2) {
+            if (b >= 0x40 && b <= 0x7E) logEscState_ = 0;
+        } else if (logEscState_ == 3) {
+            if (b == 0x07) logEscState_ = 0;
+            else if (b == 0x1B) logEscState_ = 4;
+        } else if (logEscState_ == 4) {
+            logEscState_ = (b == '\\') ? 0 : 3;
+        }
+    }
+}
+
 void Terminal::Impl::showContextMenu(int screenX, int screenY) {
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
     AppendMenuW(menu, MF_STRING | (hasSelection() ? MF_ENABLED : MF_GRAYED), 1001, L"Copy\tCtrl+Shift+C");
     AppendMenuW(menu, MF_STRING, 1002, L"Paste\tCtrl+Shift+V");
-    AppendMenuW(menu, MF_STRING, 1003, L"Select All");
+    AppendMenuW(menu, MF_STRING, 1003, Tr(L"全选", L"Select All"));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, 1004, L"Clear Scrollback");
+    AppendMenuW(menu, MF_STRING, 1004, Tr(L"清除回滚缓冲", L"Clear Scrollback"));
     SetForegroundWindow(hwnd_);
     int cmd = (int)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screenX, screenY, 0, hwnd_, nullptr);
     DestroyMenu(menu);
@@ -918,6 +1101,7 @@ LRESULT Terminal::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     switch (msg) {
         case WM_SIZE: {
             recalcSize();
+            layoutFindBar();
             return 0;
         }
         case WM_DPICHANGED: {
@@ -939,6 +1123,22 @@ LRESULT Terminal::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             if (rc.right > 0 && rc.bottom > 0) paint(rc);
             EndPaint(hwnd, &ps);
             return 0;
+        }
+        case WM_COMMAND: {
+            int id = LOWORD(wParam);
+            if (id == 30002 || id == 30003) {
+                wchar_t buf[512];
+                buf[0] = 0;
+                if (findEdit_) GetWindowTextW(findEdit_, buf, 512);
+                std::wstring q = buf;
+                if (!q.empty() && !findText(q, true, id == 30002)) MessageBeep(MB_OK);
+                return 0;
+            }
+            if (id == 30004) {
+                hideFindBar();
+                return 0;
+            }
+            break;
         }
         case WM_SETFOCUS: {
             focused_ = true;

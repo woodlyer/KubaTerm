@@ -42,7 +42,7 @@ static const int kPageNetwork[] = {
     IDC_STATIC_PPORT, IDC_PROXY_PORT, IDC_STATIC_PUSER, IDC_PROXY_USER, IDC_STATIC_PPASS, IDC_PROXY_PASS
 };
 static const int kPageTerminal[] = {
-    IDC_STATIC_BS, IDC_BACKSPACE, IDC_SHOWSFTP, IDC_TERM_HINT
+    IDC_STATIC_BS, IDC_BACKSPACE, IDC_SHOWSFTP, IDC_LOGSESSION, IDC_TERM_HINT
 };
 
 static void ShowSessionPage(HWND dlg, int page) {
@@ -82,6 +82,58 @@ static void UpdateNetworkStates(HWND dlg) {
     }
 }
 
+static BOOL CALLBACK LocalizeChildProc(HWND h, LPARAM lp) {
+    auto* dict = reinterpret_cast<const std::map<std::wstring, std::wstring>*>(lp);
+    wchar_t buf[512];
+    buf[0] = 0;
+    GetWindowTextW(h, buf, 512);
+    auto it = dict->find(buf);
+    if (it != dict->end()) SetWindowTextW(h, it->second.c_str());
+    return TRUE;
+}
+
+static void LocalizeDialogTexts(HWND dlg) {
+    if (GetUiLanguage() != 1) return;
+    static const std::pair<const wchar_t*, const wchar_t*> kDict[] = {
+        {L"New", L"新建"}, {L"Delete", L"删除"}, {L"Save", L"保存"},
+        {L"Connect", L"连接"}, {L"Cancel", L"取消"}, {L"OK", L"确定"},
+        {L"Name:", L"名称:"}, {L"Host:", L"主机:"}, {L"Port:", L"端口:"},
+        {L"Username:", L"用户名:"}, {L"Auth:", L"认证:"}, {L"Password:", L"密码:"},
+        {L"Private key:", L"私钥:"}, {L"Browse...", L"浏览..."}, {L"Passphrase:", L"私钥口令:"},
+        {L"Key file:", L"密钥文件:"}, {L"Type:", L"类型:"}, {L"User:", L"用户:"}, {L"Pass:", L"密码:"},
+        {L"Backspace sends:", L"退格发送:"},
+        {L"SSH Jump Host (bastion)", L"SSH 跳板机（堡垒机）"},
+        {L"Connect to target through this jump host", L"通过此跳板机连接目标主机"},
+        {L"Proxy (to jump host, or directly to target when no jump host)", L"代理（用于连接跳板机；无跳板时直连目标）"},
+        {L"Show SFTP panel after connect", L"连接后显示 SFTP 面板"},
+        {L"Log terminal output to file", L"将终端输出记录到日志文件"},
+        {L"Chinese IME is fully supported: while the IME composition is active, Backspace, Enter and Esc are consumed by the IME and are never sent to the remote shell.",
+         L"完整支持中文输入法：IME 组合输入期间，退格、回车和 Esc 由输入法处理，不会发送到远程 shell。"},
+        {L"Tip: Configure SSH jump host and SOCKS5/HTTP proxy on the Network tab. They apply automatically to both the terminal and SFTP connections.",
+         L"提示：可在“网络”标签页配置 SSH 跳板机和 SOCKS5/HTTP 代理，终端与 SFTP 连接都会自动复用。"},
+        {L"Font name:", L"字体:"}, {L"Font height (px):", L"字号（像素）:"},
+        {L"Scrollback lines:", L"回滚行数:"}, {L"Default backspace:", L"默认退格:"},
+        {L"Color theme:", L"配色主题:"}, {L"Language:", L"界面语言:"},
+        {L"Log terminal output by default", L"默认记录终端输出日志"},
+        {L"Log folder:", L"日志目录:"},
+        {L"Show SFTP panel automatically after connect", L"连接后自动显示 SFTP 面板"},
+        {L"Show local file pane in SFTP browser", L"SFTP 浏览器显示本地文件面板"},
+        {L"Copy selection on mouse release", L"鼠标松开时自动复制选区"},
+        {L"Right click pastes clipboard", L"右键粘贴剪贴板"},
+        {L"Confirm before closing connected sessions", L"关闭已连接会话前确认"},
+        {L"Overwrite existing file", L"覆盖已存在文件"}, {L"Skip this file", L"跳过此文件"},
+        {L"Keep both (auto rename)", L"保留两者（自动重命名）"},
+        {L"Apply to all remaining files", L"对后续所有文件应用相同选择"},
+        {L"A lightweight SSH terminal + SFTP client for Windows, powered by libghostty-vt and libssh2.",
+         L"轻量级 Windows SSH 终端与 SFTP 客户端，基于 libghostty-vt 与 libssh2。"},
+        {L"Features: tabbed xterm-256color terminal, UTF-8 / CJK wide characters, full IMM32 Chinese IME composition support, SFTP file browser, upload/download, host key verification, saved sessions.",
+         L"功能：多标签终端、UTF-8/中文宽字符、完整 IMM32 中文输入法支持、SFTP 文件浏览与传输、主机密钥校验、会话保存。"},
+    };
+    std::map<std::wstring, std::wstring> dict;
+    for (const auto& kv : kDict) dict[kv.first] = kv.second;
+    EnumChildWindows(dlg, LocalizeChildProc, (LPARAM)&dict);
+}
+
 struct SessionsCtx {
     AppConfig* cfg = nullptr;
     std::vector<SessionConfig> items;
@@ -112,6 +164,7 @@ static void FillSessionFields(HWND dlg, SessionsCtx* ctx, const SessionConfig& s
     SendDlgItemMessageW(dlg, IDC_AUTH, CB_SETCURSEL, authSel, 0);
     SendDlgItemMessageW(dlg, IDC_BACKSPACE, CB_SETCURSEL, s.backspace ? 1 : 0, 0);
     CheckDlgButton(dlg, IDC_SHOWSFTP, s.showSftp ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(dlg, IDC_LOGSESSION, s.logSession ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(dlg, IDC_JUMP_EN, s.useJump ? BST_CHECKED : BST_UNCHECKED);
     DlgSetText(dlg, IDC_JUMP_HOST, s.jumpHost);
     DlgSetText(dlg, IDC_JUMP_PORT, std::to_wstring(s.jumpPort > 0 ? s.jumpPort : 22));
@@ -151,6 +204,7 @@ static bool ReadSessionFields(HWND dlg, SessionConfig& s, bool validate) {
     int bsSel = (int)SendDlgItemMessageW(dlg, IDC_BACKSPACE, CB_GETCURSEL, 0, 0);
     s.backspace = (bsSel == 1) ? 1 : 0;
     s.showSftp = IsDlgButtonChecked(dlg, IDC_SHOWSFTP) == BST_CHECKED;
+    s.logSession = IsDlgButtonChecked(dlg, IDC_LOGSESSION) == BST_CHECKED;
 
     int proxySel = (int)SendDlgItemMessageW(dlg, IDC_PROXY_TYPE, CB_GETCURSEL, 0, 0);
     if (proxySel < 0) proxySel = 0;
@@ -251,24 +305,26 @@ static INT_PTR CALLBACK SessionsDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARA
             ctx = (SessionsCtx*)lParam;
             SetWindowLongPtrW(dlg, GWLP_USERDATA, (LONG_PTR)ctx);
             CenterDialog(dlg);
-            SendDlgItemMessageW(dlg, IDC_AUTH, CB_ADDSTRING, 0, (LPARAM)L"Password / keyboard-interactive");
-            SendDlgItemMessageW(dlg, IDC_AUTH, CB_ADDSTRING, 0, (LPARAM)L"Public key");
-            SendDlgItemMessageW(dlg, IDC_AUTH, CB_ADDSTRING, 0, (LPARAM)L"SSH agent (Pageant / OpenSSH)");
-            SendDlgItemMessageW(dlg, IDC_JUMP_AUTH, CB_ADDSTRING, 0, (LPARAM)L"Password / keyboard-interactive");
-            SendDlgItemMessageW(dlg, IDC_JUMP_AUTH, CB_ADDSTRING, 0, (LPARAM)L"Public key");
-            SendDlgItemMessageW(dlg, IDC_JUMP_AUTH, CB_ADDSTRING, 0, (LPARAM)L"SSH agent (Pageant / OpenSSH)");
-            SendDlgItemMessageW(dlg, IDC_PROXY_TYPE, CB_ADDSTRING, 0, (LPARAM)L"None");
+            LocalizeDialogTexts(dlg);
+            SetWindowTextW(dlg, Tr(L"KubaTerm - 会话", L"KubaTerm - Sessions"));
+            SendDlgItemMessageW(dlg, IDC_AUTH, CB_ADDSTRING, 0, (LPARAM)Tr(L"密码 / keyboard-interactive", L"Password / keyboard-interactive"));
+            SendDlgItemMessageW(dlg, IDC_AUTH, CB_ADDSTRING, 0, (LPARAM)Tr(L"公钥", L"Public key"));
+            SendDlgItemMessageW(dlg, IDC_AUTH, CB_ADDSTRING, 0, (LPARAM)Tr(L"SSH agent（Pageant / OpenSSH）", L"SSH agent (Pageant / OpenSSH)"));
+            SendDlgItemMessageW(dlg, IDC_JUMP_AUTH, CB_ADDSTRING, 0, (LPARAM)Tr(L"密码 / keyboard-interactive", L"Password / keyboard-interactive"));
+            SendDlgItemMessageW(dlg, IDC_JUMP_AUTH, CB_ADDSTRING, 0, (LPARAM)Tr(L"公钥", L"Public key"));
+            SendDlgItemMessageW(dlg, IDC_JUMP_AUTH, CB_ADDSTRING, 0, (LPARAM)Tr(L"SSH agent（Pageant / OpenSSH）", L"SSH agent (Pageant / OpenSSH)"));
+            SendDlgItemMessageW(dlg, IDC_PROXY_TYPE, CB_ADDSTRING, 0, (LPARAM)Tr(L"无", L"None"));
             SendDlgItemMessageW(dlg, IDC_PROXY_TYPE, CB_ADDSTRING, 0, (LPARAM)L"SOCKS5");
             SendDlgItemMessageW(dlg, IDC_PROXY_TYPE, CB_ADDSTRING, 0, (LPARAM)L"HTTP CONNECT");
-            SendDlgItemMessageW(dlg, IDC_BACKSPACE, CB_ADDSTRING, 0, (LPARAM)L"DEL (^?) - xterm standard");
-            SendDlgItemMessageW(dlg, IDC_BACKSPACE, CB_ADDSTRING, 0, (LPARAM)L"BS (^H) - legacy servers");
+            SendDlgItemMessageW(dlg, IDC_BACKSPACE, CB_ADDSTRING, 0, (LPARAM)Tr(L"DEL (^?) - xterm 标准", L"DEL (^?) - xterm standard"));
+            SendDlgItemMessageW(dlg, IDC_BACKSPACE, CB_ADDSTRING, 0, (LPARAM)Tr(L"BS (^H) - 兼容旧服务器", L"BS (^H) - legacy servers"));
             TCITEMW tabItem{};
             tabItem.mask = TCIF_TEXT;
-            tabItem.pszText = (LPWSTR)L"Basic";
+            tabItem.pszText = (LPWSTR)Tr(L"基础", L"Basic");
             SendDlgItemMessageW(dlg, IDC_TABS, TCM_INSERTITEMW, 0, (LPARAM)&tabItem);
-            tabItem.pszText = (LPWSTR)L"Network";
+            tabItem.pszText = (LPWSTR)Tr(L"网络", L"Network");
             SendDlgItemMessageW(dlg, IDC_TABS, TCM_INSERTITEMW, 1, (LPARAM)&tabItem);
-            tabItem.pszText = (LPWSTR)L"Terminal";
+            tabItem.pszText = (LPWSTR)Tr(L"终端", L"Terminal");
             SendDlgItemMessageW(dlg, IDC_TABS, TCM_INSERTITEMW, 2, (LPARAM)&tabItem);
             RefreshSessionList(dlg, ctx, -1);
 
@@ -340,7 +396,7 @@ static INT_PTR CALLBACK SessionsDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARA
                 if (sel < 0) sel = (int)SendDlgItemMessageW(dlg, IDC_SESSION_LIST, LB_GETCURSEL, 0, 0);
                 if (sel >= 0 && sel < (int)ctx->items.size()) {
                     std::wstring nm = ctx->items[(size_t)sel].name;
-                    if (MessageBoxW(dlg, (L"Delete saved session \"" + nm + L"\"?").c_str(),
+                    if (MessageBoxW(dlg, (Tr(L"删除已保存会话 \"", L"Delete saved session \"") + nm + L"\"?").c_str(),
                                     L"KubaTerm", MB_YESNO | MB_ICONQUESTION) == IDYES) {
                         ctx->items.erase(ctx->items.begin() + sel);
                         ctx->cfg->sessions = ctx->items;
@@ -415,13 +471,28 @@ static INT_PTR CALLBACK SettingsDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARA
             ctx = (SettingsCtx*)lParam;
             SetWindowLongPtrW(dlg, GWLP_USERDATA, (LONG_PTR)ctx);
             CenterDialog(dlg);
+            LocalizeDialogTexts(dlg);
+            SetWindowTextW(dlg, Tr(L"KubaTerm - 设置", L"KubaTerm - Settings"));
             DlgSetText(dlg, IDC_SET_FONT, ctx->cfg->fontName);
             DlgSetText(dlg, IDC_SET_FONTSIZE, std::to_wstring(ctx->cfg->fontHeight));
             DlgSetText(dlg, IDC_SET_SCROLLBACK, std::to_wstring(ctx->cfg->scrollback));
-            SendDlgItemMessageW(dlg, IDC_SET_BACKSPACE, CB_ADDSTRING, 0, (LPARAM)L"DEL (^?) - xterm standard");
-            SendDlgItemMessageW(dlg, IDC_SET_BACKSPACE, CB_ADDSTRING, 0, (LPARAM)L"BS (^H) - legacy servers");
+            SendDlgItemMessageW(dlg, IDC_SET_BACKSPACE, CB_ADDSTRING, 0, (LPARAM)Tr(L"DEL (^?) - xterm 标准", L"DEL (^?) - xterm standard"));
+            SendDlgItemMessageW(dlg, IDC_SET_BACKSPACE, CB_ADDSTRING, 0, (LPARAM)Tr(L"BS (^H) - 兼容旧服务器", L"BS (^H) - legacy servers"));
             SendDlgItemMessageW(dlg, IDC_SET_BACKSPACE, CB_SETCURSEL, ctx->cfg->defaultBackspace ? 1 : 0, 0);
+            const auto& themes = GetThemes();
+            int themeSel = 0;
+            for (int i = 0; i < (int)themes.size(); ++i) {
+                SendDlgItemMessageW(dlg, IDC_SET_THEME, CB_ADDSTRING, 0, (LPARAM)themes[(size_t)i].name.c_str());
+                if (themes[(size_t)i].name == ctx->cfg->themeName) themeSel = i;
+            }
+            SendDlgItemMessageW(dlg, IDC_SET_THEME, CB_SETCURSEL, themeSel, 0);
+            SendDlgItemMessageW(dlg, IDC_SET_LANG, CB_ADDSTRING, 0, (LPARAM)L"简体中文");
+            SendDlgItemMessageW(dlg, IDC_SET_LANG, CB_ADDSTRING, 0, (LPARAM)L"English");
+            SendDlgItemMessageW(dlg, IDC_SET_LANG, CB_SETCURSEL, ctx->cfg->language == 0 ? 1 : 0, 0);
+            CheckDlgButton(dlg, IDC_SET_AUTOLOG, ctx->cfg->autoLogSessions ? BST_CHECKED : BST_UNCHECKED);
+            DlgSetText(dlg, IDC_SET_LOGFOLDER, ctx->cfg->logFolder);
             CheckDlgButton(dlg, IDC_SET_AUTOSFTP, ctx->cfg->autoSftp ? BST_CHECKED : BST_UNCHECKED);
+            CheckDlgButton(dlg, IDC_SET_LOCALPANE, ctx->cfg->sftpShowLocal ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(dlg, IDC_SET_COPYONSELECT, ctx->cfg->copyOnSelect ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(dlg, IDC_SET_RIGHTCLICK, ctx->cfg->rightClickPaste ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(dlg, IDC_SET_CONFIRMCLOSE, ctx->cfg->confirmClose ? BST_CHECKED : BST_UNCHECKED);
@@ -430,6 +501,11 @@ static INT_PTR CALLBACK SettingsDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARA
         case WM_COMMAND: {
             int id = LOWORD(wParam);
             if (!ctx) break;
+            if (id == IDC_SET_BROWSE_LOG) {
+                std::wstring f = PickFolder(dlg, Tr(L"选择日志目录", L"Choose log folder"));
+                if (!f.empty()) DlgSetText(dlg, IDC_SET_LOGFOLDER, f);
+                return TRUE;
+            }
             if (id == IDOK) {
                 std::wstring font = TrimW(DlgGetText(dlg, IDC_SET_FONT));
                 if (font.empty()) font = L"Consolas";
@@ -440,11 +516,20 @@ static INT_PTR CALLBACK SettingsDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARA
                 if (sb < 100) sb = 100;
                 if (sb > 100000) sb = 100000;
                 int bsSel = (int)SendDlgItemMessageW(dlg, IDC_SET_BACKSPACE, CB_GETCURSEL, 0, 0);
+                int themeSel = (int)SendDlgItemMessageW(dlg, IDC_SET_THEME, CB_GETCURSEL, 0, 0);
+                int langSel = (int)SendDlgItemMessageW(dlg, IDC_SET_LANG, CB_GETCURSEL, 0, 0);
                 ctx->cfg->fontName = font;
                 ctx->cfg->fontHeight = fh;
                 ctx->cfg->scrollback = sb;
                 ctx->cfg->defaultBackspace = (bsSel == 1) ? 1 : 0;
+                const auto& themes = GetThemes();
+                if (themeSel >= 0 && themeSel < (int)themes.size())
+                    ctx->cfg->themeName = themes[(size_t)themeSel].name;
+                ctx->cfg->language = (langSel == 1) ? 0 : 1;
+                ctx->cfg->autoLogSessions = IsDlgButtonChecked(dlg, IDC_SET_AUTOLOG) == BST_CHECKED;
+                ctx->cfg->logFolder = TrimW(DlgGetText(dlg, IDC_SET_LOGFOLDER));
                 ctx->cfg->autoSftp = IsDlgButtonChecked(dlg, IDC_SET_AUTOSFTP) == BST_CHECKED;
+                ctx->cfg->sftpShowLocal = IsDlgButtonChecked(dlg, IDC_SET_LOCALPANE) == BST_CHECKED;
                 ctx->cfg->copyOnSelect = IsDlgButtonChecked(dlg, IDC_SET_COPYONSELECT) == BST_CHECKED;
                 ctx->cfg->rightClickPaste = IsDlgButtonChecked(dlg, IDC_SET_RIGHTCLICK) == BST_CHECKED;
                 ctx->cfg->confirmClose = IsDlgButtonChecked(dlg, IDC_SET_CONFIRMCLOSE) == BST_CHECKED;
@@ -479,6 +564,8 @@ static INT_PTR CALLBACK AboutDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM l
     switch (msg) {
         case WM_INITDIALOG:
             CenterDialog(dlg);
+            LocalizeDialogTexts(dlg);
+            SetWindowTextW(dlg, Tr(L"关于 KubaTerm", L"About KubaTerm"));
             return TRUE;
         case WM_COMMAND:
             if (LOWORD(wParam) == IDOK || LOWORD(wParam) == IDCANCEL) {
@@ -511,6 +598,8 @@ static INT_PTR CALLBACK InputBoxProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM l
             ctx = (InputBoxCtx*)lParam;
             SetWindowLongPtrW(dlg, GWLP_USERDATA, (LONG_PTR)ctx);
             CenterDialog(dlg);
+            LocalizeDialogTexts(dlg);
+            SetWindowTextW(dlg, Tr(L"KubaTerm", L"KubaTerm"));
             DlgSetText(dlg, IDC_INPUT_PROMPT, ctx->prompt);
             DlgSetText(dlg, IDC_INPUT_EDIT, ctx->value);
             SendDlgItemMessageW(dlg, IDC_INPUT_EDIT, EM_SETSEL, 0, -1);
@@ -555,3 +644,67 @@ bool InputBox(HWND owner, const std::wstring& title, const std::wstring& prompt,
     }
     return false;
 }
+
+struct ConflictCtx {
+    SftpConflictPrompt* prompt = nullptr;
+};
+
+static INT_PTR CALLBACK ConflictDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto* ctx = (ConflictCtx*)GetWindowLongPtrW(dlg, GWLP_USERDATA);
+    switch (msg) {
+        case WM_INITDIALOG: {
+            ctx = (ConflictCtx*)lParam;
+            SetWindowLongPtrW(dlg, GWLP_USERDATA, (LONG_PTR)ctx);
+            CenterDialog(dlg);
+            LocalizeDialogTexts(dlg);
+            SetWindowTextW(dlg, Tr(L"KubaTerm - 文件冲突", L"KubaTerm - File Conflict"));
+            SftpConflictPrompt* p = ctx->prompt;
+            std::wstring info = p->isUpload
+                ? (std::wstring(Tr(L"远程主机已存在同名文件：", L"A file with the same name already exists on the remote host:")) + L"\n")
+                : (std::wstring(Tr(L"本地已存在同名文件：", L"A file with the same name already exists locally:")) + L"\n");
+            info += p->fileName;
+            if (p->newSize > 0 || p->existingSize > 0) {
+                info += L"\n" + std::wstring(Tr(L"新文件：", L"New: ")) + FormatSize(p->newSize) +
+                        L"    " + std::wstring(Tr(L"现有：", L"Existing: ")) + FormatSize(p->existingSize);
+            }
+            DlgSetText(dlg, IDC_CONFLICT_INFO, info);
+            CheckRadioButton(dlg, IDC_CONFLICT_OVERWRITE, IDC_CONFLICT_RENAME,
+                             p->policy == 1 ? IDC_CONFLICT_SKIP : (p->policy == 2 ? IDC_CONFLICT_RENAME : IDC_CONFLICT_OVERWRITE));
+            CheckDlgButton(dlg, IDC_CONFLICT_APPLYALL, BST_UNCHECKED);
+            return TRUE;
+        }
+        case WM_COMMAND:
+            if (LOWORD(wParam) == IDOK && ctx) {
+                SftpConflictPrompt* p = ctx->prompt;
+                if (IsDlgButtonChecked(dlg, IDC_CONFLICT_SKIP) == BST_CHECKED) p->policy = 1;
+                else if (IsDlgButtonChecked(dlg, IDC_CONFLICT_RENAME) == BST_CHECKED) p->policy = 2;
+                else p->policy = 0;
+                p->applyAll = IsDlgButtonChecked(dlg, IDC_CONFLICT_APPLYALL) == BST_CHECKED;
+                p->cancelled = false;
+                EndDialog(dlg, IDOK);
+                return TRUE;
+            }
+            if (LOWORD(wParam) == IDCANCEL && ctx) {
+                ctx->prompt->cancelled = true;
+                EndDialog(dlg, IDCANCEL);
+                return TRUE;
+            }
+            break;
+        case WM_CLOSE:
+            if (ctx) ctx->prompt->cancelled = true;
+            EndDialog(dlg, IDCANCEL);
+            return TRUE;
+    }
+    return FALSE;
+}
+
+bool ShowConflictDialog(HWND owner, SftpConflictPrompt& p) {
+    ConflictCtx ctx;
+    ctx.prompt = &p;
+    p.cancelled = false;
+    INT_PTR r = DialogBoxParamW(g_hInst, MAKEINTRESOURCEW(IDD_CONFLICT), owner, ConflictDlgProc, (LPARAM)&ctx);
+    if (r == IDOK) return true;
+    p.cancelled = true;
+    return false;
+}
+

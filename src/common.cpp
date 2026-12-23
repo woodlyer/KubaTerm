@@ -207,6 +207,71 @@ bool Base64Decode(const std::string& text, std::string& out) {
     return true;
 }
 
+
+static int gUiLanguage = 1;
+int GetUiLanguage() { return gUiLanguage; }
+void SetUiLanguage(int lang) { gUiLanguage = (lang == 0) ? 0 : 1; }
+const wchar_t* Tr(const wchar_t* zh, const wchar_t* en) {
+    return gUiLanguage == 1 ? zh : en;
+}
+
+const std::vector<TerminalTheme>& GetThemes() {
+    static const std::vector<TerminalTheme> themes = []() {
+        std::vector<TerminalTheme> v;
+        auto add = [&](const wchar_t* name, uint32_t fg, uint32_t bg, uint32_t cursor, uint32_t sel,
+                       std::initializer_list<uint32_t> pal) {
+            TerminalTheme t{};
+            t.name = name;
+            t.fg = fg; t.bg = bg; t.cursor = cursor; t.selection = sel;
+            int i = 0;
+            for (uint32_t c : pal) { if (i < 16) t.palette[i++] = c; }
+            v.push_back(t);
+        };
+        // Kuba Dark
+        add(L"Kuba Dark", 0xE5E5E5, 0x101010, 0xE5E5E5, 0x264F78, {
+            0x000000, 0xCD3131, 0x0DBC79, 0xE5E510, 0x2472C8, 0xBC3FBC, 0x11A8CD, 0xE5E5E5,
+            0x666666, 0xF14C4C, 0x23D18B, 0xF5F543, 0x3B8EEA, 0xD670D6, 0x29B8DB, 0xFFFFFF});
+        // One Dark
+        add(L"One Dark", 0xABB2BF, 0x282C34, 0x528BFF, 0x3E4451, {
+            0x282C34, 0xE06C75, 0x98C379, 0xE5C07B, 0x61AFEF, 0xC678DD, 0x56B6C2, 0xABB2BF,
+            0x5C6370, 0xE06C75, 0x98C379, 0xE5C07B, 0x61AFEF, 0xC678DD, 0x56B6C2, 0xFFFFFF});
+        // Dracula
+        add(L"Dracula", 0xF8F8F2, 0x282A36, 0xF8F8F2, 0x44475A, {
+            0x21222C, 0xFF5555, 0x50FA7B, 0xF1FA8C, 0xBD93F9, 0xFF79C6, 0x8BE9FD, 0xF8F8F2,
+            0x6272A4, 0xFF6E6E, 0x69FF94, 0xFFFFA5, 0xD6ACFF, 0xFF92D0, 0xA4FFFF, 0xFFFFFF});
+        // Nord
+        add(L"Nord", 0xD8DEE9, 0x2E3440, 0xD8DEE9, 0x434C5E, {
+            0x3B4252, 0xBF616A, 0xA3BE8C, 0xEBCB8B, 0x81A1C1, 0xB48EAD, 0x88C0D0, 0xE5E9F0,
+            0x4C566A, 0xBF616A, 0xA3BE8C, 0xEBCB8B, 0x81A1C1, 0xB48EAD, 0x8FBCBB, 0xECEFF4});
+        // Solarized Dark
+        add(L"Solarized Dark", 0x839496, 0x002B36, 0x93A1A1, 0x073642, {
+            0x073642, 0xDC322F, 0x859900, 0xB58900, 0x268BD2, 0xD33682, 0x2AA198, 0xEEE8D5,
+            0x002B36, 0xCB4B16, 0x586E75, 0x657B83, 0x839496, 0x6C71C4, 0x93A1A1, 0xFDF6E3});
+        // Solarized Light
+        add(L"Solarized Light", 0x657B83, 0xFDF6E3, 0x586E75, 0xEEE8D5, {
+            0x073642, 0xDC322F, 0x859900, 0xB58900, 0x268BD2, 0xD33682, 0x2AA198, 0xEEE8D5,
+            0x002B36, 0xCB4B16, 0x586E75, 0x657B83, 0x839496, 0x6C71C4, 0x93A1A1, 0xFDF6E3});
+        // Matrix
+        add(L"Matrix", 0x33FF66, 0x000000, 0x33FF66, 0x004422, {
+            0x001100, 0x00AA33, 0x33FF66, 0x88FF99, 0x00CC44, 0x22FF77, 0x66FF99, 0xBBFFCC,
+            0x004411, 0x00CC44, 0x55FF77, 0xAAFFBB, 0x22DD55, 0x44FF88, 0x88FFAA, 0xEEFFEE});
+        // Light
+        add(L"Light", 0x1E1E1E, 0xFFFFFF, 0x000000, 0xADD6FF, {
+            0x000000, 0xC41A16, 0x1B7C22, 0xB58900, 0x1565C0, 0x8E24AA, 0x00838F, 0x666666,
+            0x555555, 0xE53935, 0x2E7D32, 0xF9A825, 0x1976D2, 0xAB47BC, 0x0097A7, 0x000000});
+        return v;
+    }();
+    return themes;
+}
+
+const TerminalTheme* FindTheme(const std::wstring& name) {
+    const auto& themes = GetThemes();
+    for (const auto& t : themes) {
+        if (t.name == name) return &t;
+    }
+    return themes.empty() ? nullptr : &themes[0];
+}
+
 std::wstring ExeDir() {
     wchar_t buf[MAX_PATH];
     GetModuleFileNameW(nullptr, buf, MAX_PATH);

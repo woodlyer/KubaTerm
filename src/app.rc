@@ -123,31 +123,41 @@ BEGIN
     LTEXT "Backspace sends:", IDC_STATIC_BS, 156, 48, 62, 10
     COMBOBOX IDC_BACKSPACE, 224, 46, 170, 70, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     AUTOCHECKBOX "Show SFTP panel after connect", IDC_SHOWSFTP, 156, 74, 200, 12
-    LTEXT "Chinese IME is fully supported: while the IME composition is active, Backspace, Enter and Esc are consumed by the IME and are never sent to the remote shell.", IDC_TERM_HINT, 156, 100, 286, 48
+    AUTOCHECKBOX "Log terminal output to file", IDC_LOGSESSION, 156, 92, 200, 12
+    LTEXT "Chinese IME is fully supported: while the IME composition is active, Backspace, Enter and Esc are consumed by the IME and are never sent to the remote shell.", IDC_TERM_HINT, 156, 116, 286, 48
 
     DEFPUSHBUTTON "Connect", IDOK, 344, 330, 56, 14
     PUSHBUTTON "Cancel", IDCANCEL, 406, 330, 56, 14
 END
 
-IDD_SETTINGS DIALOGEX 0, 0, 262, 194
+IDD_SETTINGS DIALOGEX 0, 0, 304, 308
 STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "KubaTerm - Settings"
 FONT 9, "MS Shell Dlg"
 BEGIN
     LTEXT "Font name:", -1, 12, 15, 52, 10
-    EDITTEXT IDC_SET_FONT, 78, 13, 170, 14, ES_AUTOHSCROLL
+    EDITTEXT IDC_SET_FONT, 78, 13, 212, 14, ES_AUTOHSCROLL
     LTEXT "Font height (px):", -1, 12, 37, 62, 10
     EDITTEXT IDC_SET_FONTSIZE, 78, 35, 44, 14, ES_NUMBER
     LTEXT "Scrollback lines:", -1, 12, 59, 62, 10
     EDITTEXT IDC_SET_SCROLLBACK, 78, 57, 64, 14, ES_NUMBER
     LTEXT "Default backspace:", -1, 12, 81, 64, 10
-    COMBOBOX IDC_SET_BACKSPACE, 94, 79, 154, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    AUTOCHECKBOX "Show SFTP panel automatically after connect", IDC_SET_AUTOSFTP, 12, 102, 236, 12
-    AUTOCHECKBOX "Copy selection on mouse release", IDC_SET_COPYONSELECT, 12, 120, 236, 12
-    AUTOCHECKBOX "Right click pastes clipboard", IDC_SET_RIGHTCLICK, 12, 138, 236, 12
-    AUTOCHECKBOX "Confirm before closing connected sessions", IDC_SET_CONFIRMCLOSE, 12, 156, 236, 12
-    DEFPUSHBUTTON "OK", IDOK, 144, 174, 50, 14
-    PUSHBUTTON "Cancel", IDCANCEL, 200, 174, 50, 14
+    COMBOBOX IDC_SET_BACKSPACE, 94, 79, 184, 70, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT "Color theme:", -1, 12, 103, 62, 10
+    COMBOBOX IDC_SET_THEME, 94, 101, 184, 90, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT "Language:", -1, 12, 125, 62, 10
+    COMBOBOX IDC_SET_LANG, 94, 123, 184, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    AUTOCHECKBOX "Log terminal output by default", IDC_SET_AUTOLOG, 12, 146, 278, 12
+    LTEXT "Log folder:", -1, 12, 168, 52, 10
+    EDITTEXT IDC_SET_LOGFOLDER, 78, 166, 174, 14, ES_AUTOHSCROLL
+    PUSHBUTTON "Browse...", IDC_SET_BROWSE_LOG, 254, 166, 40, 14
+    AUTOCHECKBOX "Show SFTP panel automatically after connect", IDC_SET_AUTOSFTP, 12, 190, 278, 12
+    AUTOCHECKBOX "Show local file pane in SFTP browser", IDC_SET_LOCALPANE, 12, 208, 278, 12
+    AUTOCHECKBOX "Copy selection on mouse release", IDC_SET_COPYONSELECT, 12, 226, 278, 12
+    AUTOCHECKBOX "Right click pastes clipboard", IDC_SET_RIGHTCLICK, 12, 244, 278, 12
+    AUTOCHECKBOX "Confirm before closing connected sessions", IDC_SET_CONFIRMCLOSE, 12, 262, 278, 12
+    DEFPUSHBUTTON "OK", IDOK, 186, 284, 50, 14
+    PUSHBUTTON "Cancel", IDCANCEL, 242, 284, 50, 14
 END
 
 IDD_ABOUT DIALOGEX 0, 0, 250, 132
@@ -170,4 +180,18 @@ BEGIN
     EDITTEXT IDC_INPUT_EDIT, 10, 32, 210, 14, ES_AUTOHSCROLL
     DEFPUSHBUTTON "OK", IDOK, 108, 62, 50, 14
     PUSHBUTTON "Cancel", IDCANCEL, 164, 62, 50, 14
+END
+
+IDD_CONFLICT DIALOGEX 0, 0, 310, 124
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "KubaTerm - File Conflict"
+FONT 9, "MS Shell Dlg"
+BEGIN
+    LTEXT "", IDC_CONFLICT_INFO, 12, 10, 286, 34
+    AUTORADIOBUTTON "Overwrite existing file", IDC_CONFLICT_OVERWRITE, 12, 50, 220, 12, WS_GROUP
+    AUTORADIOBUTTON "Skip this file", IDC_CONFLICT_SKIP, 12, 66, 220, 12
+    AUTORADIOBUTTON "Keep both (auto rename)", IDC_CONFLICT_RENAME, 12, 82, 220, 12
+    AUTOCHECKBOX "Apply to all remaining files", IDC_CONFLICT_APPLYALL, 12, 100, 180, 12
+    DEFPUSHBUTTON "OK", IDOK, 194, 99, 52, 14
+    PUSHBUTTON "Cancel", IDCANCEL, 250, 99, 48, 14
 END
