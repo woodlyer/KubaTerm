@@ -9,6 +9,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <windowsx.h>
+#include "KubaTermVersion.h"
 
 static const wchar_t* kMainClass = L"KubaTermMain";
 static const wchar_t* kTabClass = L"KubaTermTabBar";
@@ -17,6 +18,7 @@ static const wchar_t* kSessionsClass = L"KubaTermSessionsList";
 static const int IDC_QUICK_CONNECT = 29001;
 static const int kRailWidth = 34;
 static const int kTopBarHeight = 30;
+static const int kTitleBarHeight = 32;
 
 struct TransferItem {
     int jobId = 0;
@@ -96,6 +98,11 @@ struct App::Impl {
     int sftpWidth_ = 260;
     bool draggingSplitter_ = false;
     HACCEL accel_ = nullptr;
+    HMENU menu_ = nullptr;
+    HICON titleIcon_ = nullptr;
+    int titleHot_ = -1;
+    bool titleMouseTracked_ = false;
+    bool titleMenuOpen_ = false;
     std::unique_ptr<SftpPanel> sftpPanel_;
 
     HFONT uiFont_ = nullptr;
@@ -139,6 +146,12 @@ struct App::Impl {
 
     void Layout();
     void UpdateWindowTitle();
+    void InvalidateTitleBar();
+    void ComputeTitleRects(HDC dc, std::vector<RECT>& menuRects, RECT& minR, RECT& maxR, RECT& closeR);
+    void ShowTitleMenu(int index);
+    void HandleTitleMouseDown(int x, int y, bool dblClick);
+    void UpdateTitleHover(int x, int y);
+    void PaintTitleBar(HDC dc, const RECT& rc);
     void UpdateStatusBar();
     void UpdateTabBar();
     void RefreshSidebar();
@@ -237,6 +250,8 @@ void App::Impl::destroyResources() {
     if (tabFont_) { DeleteObject(tabFont_); tabFont_ = nullptr; }
     if (welcomeFont_) { DeleteObject(welcomeFont_); welcomeFont_ = nullptr; }
     if (accel_) { DestroyAcceleratorTable(accel_); accel_ = nullptr; }
+    if (menu_) { DestroyMenu(menu_); menu_ = nullptr; }
+    if (titleIcon_) { DestroyIcon(titleIcon_); titleIcon_ = nullptr; }
 }
 
 void App::Impl::LoadFontsUi() {
@@ -277,7 +292,7 @@ bool App::Impl::createMain(HINSTANCE hInst, int nCmdShow) {
     if (!registered) {
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof(wc);
-        wc.style = CS_HREDRAW | CS_VREDRAW;
+        wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
         wc.lpfnWndProc = MainWndProc;
         wc.hInstance = hInst;
         wc.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(IDI_APPICON));
@@ -293,6 +308,8 @@ bool App::Impl::createMain(HINSTANCE hInst, int nCmdShow) {
                             CW_USEDEFAULT, CW_USEDEFAULT, 1280, 800,
                             nullptr, nullptr, hInst, this);
     if (!hwnd_) return false;
+    titleIcon_ = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(IDI_APPICON), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
+    SetMenu(hwnd_, nullptr);
     RebuildMenu();
     accel_ = LoadAcceleratorsW(hInst, MAKEINTRESOURCEW(IDR_ACCEL));
     createChildren();
@@ -350,10 +367,10 @@ void App::Impl::RebuildMenu() {
     AppendMenuW(hm, MF_STRING, IDM_HELP_ABOUT, Tr(L"关于 KubaTerm", L"&About KubaTerm"));
     AppendMenuW(hm, MF_STRING, IDM_HELP_LICENSES, Tr(L"开源许可...", L"Open Source Licenses..."));
 
-    HMENU old = GetMenu(hwnd_);
-    SetMenu(hwnd_, root);
+    HMENU old = menu_;
+    menu_ = root;
     if (old) DestroyMenu(old);
-    DrawMenuBar(hwnd_);
+    InvalidateTitleBar();
 }
 
 void App::Impl::createChildren() {
@@ -441,13 +458,243 @@ void App::Impl::FocusActive() {
 void App::Impl::UpdateWindowTitle() {
     if (!hwnd_) return;
     Session* a = ActiveSession();
-    std::wstring t = a ? (a->title + L" - KubaTerm") : L"KubaTerm";
+    std::wstring ver = L"KubaTerm " + std::wstring(KUBATERM_VERSION);
+    std::wstring t = a ? (a->title + L" - " + ver) : ver;
     SetWindowTextW(hwnd_, t.c_str());
+    InvalidateTitleBar();
 }
 
 void App::Impl::RefreshSidebar() {
     if (railWnd_) InvalidateRect(railWnd_, nullptr, FALSE);
     if (sessionsWnd_) InvalidateRect(sessionsWnd_, nullptr, FALSE);
+}
+
+void App::Impl::InvalidateTitleBar() {
+    if (!hwnd_) return;
+    RECT rc{};
+    GetClientRect(hwnd_, &rc);
+    RECT tr{0, 0, rc.right, kTitleBarHeight};
+    InvalidateRect(hwnd_, &tr, FALSE);
+}
+
+void App::Impl::ComputeTitleRects(HDC dc, std::vector<RECT>& menuRects, RECT& minR, RECT& maxR, RECT& closeR) {
+    RECT rc{};
+    GetClientRect(hwnd_, &rc);
+    int W = rc.right - rc.left;
+    const int btnW = 46;
+    closeR = {W - btnW, 0, W, kTitleBarHeight};
+    maxR = {W - 2 * btnW, 0, W - btnW, kTitleBarHeight};
+    minR = {W - 3 * btnW, 0, W - 2 * btnW, kTitleBarHeight};
+    menuRects.clear();
+    int count = menu_ ? GetMenuItemCount(menu_) : 0;
+    HGDIOBJ oldFont = nullptr;
+    if (dc) oldFont = SelectObject(dc, tabFont_ ? tabFont_ : uiFont_);
+    int x = 30;
+    for (int i = 0; i < count; ++i) {
+        wchar_t buf[128] = {0};
+        GetMenuStringW(menu_, i, buf, 127, MF_BYPOSITION);
+        std::wstring label = buf;
+        label.erase(std::remove(label.begin(), label.end(), L'&'), label.end());
+        SIZE sz{0, 0};
+        if (dc) GetTextExtentPoint32W(dc, label.c_str(), (int)label.size(), &sz);
+        else sz.cx = (int)label.size() * 8;
+        int w = sz.cx + 16;
+        if (x + w > minR.left - 16) break;
+        menuRects.push_back(RECT{x, 0, x + w, kTitleBarHeight});
+        x += w;
+    }
+    if (dc && oldFont) SelectObject(dc, oldFont);
+}
+
+void App::Impl::ShowTitleMenu(int index) {
+    if (!menu_ || index < 0 || index >= GetMenuItemCount(menu_)) return;
+    HDC dc = GetDC(hwnd_);
+    std::vector<RECT> menus;
+    RECT minR{}, maxR{}, closeR{};
+    ComputeTitleRects(dc, menus, minR, maxR, closeR);
+    ReleaseDC(hwnd_, dc);
+    if (index >= (int)menus.size()) return;
+    UpdateSavedMenu();
+    HMENU sub = GetSubMenu(menu_, index);
+    if (!sub) return;
+    POINT pt{menus[(size_t)index].left, menus[(size_t)index].bottom};
+    ClientToScreen(hwnd_, &pt);
+    titleMenuOpen_ = true;
+    SetForegroundWindow(hwnd_);
+    int cmd = (int)TrackPopupMenu(sub, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
+                                  pt.x, pt.y, 0, hwnd_, nullptr);
+    titleMenuOpen_ = false;
+    titleHot_ = -1;
+    InvalidateTitleBar();
+    if (cmd > 0) PostMessageW(hwnd_, WM_COMMAND, MAKEWPARAM(cmd, 0), 0);
+}
+
+void App::Impl::HandleTitleMouseDown(int x, int y, bool dblClick) {
+    HDC dc = GetDC(hwnd_);
+    std::vector<RECT> menus;
+    RECT minR{}, maxR{}, closeR{};
+    ComputeTitleRects(dc, menus, minR, maxR, closeR);
+    ReleaseDC(hwnd_, dc);
+    POINT pt{x, y};
+    if (PtInRect(&closeR, pt)) {
+        PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+        return;
+    }
+    if (PtInRect(&maxR, pt)) {
+        ShowWindow(hwnd_, IsZoomed(hwnd_) ? SW_RESTORE : SW_MAXIMIZE);
+        InvalidateTitleBar();
+        return;
+    }
+    if (PtInRect(&minR, pt)) {
+        ShowWindow(hwnd_, SW_MINIMIZE);
+        return;
+    }
+    for (int i = 0; i < (int)menus.size(); ++i) {
+        if (PtInRect(&menus[(size_t)i], pt)) {
+            ShowTitleMenu(i);
+            return;
+        }
+    }
+    if (dblClick) {
+        ShowWindow(hwnd_, IsZoomed(hwnd_) ? SW_RESTORE : SW_MAXIMIZE);
+        InvalidateTitleBar();
+        return;
+    }
+    POINT sp;
+    GetCursorPos(&sp);
+    ReleaseCapture();
+    SendMessageW(hwnd_, WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(sp.x, sp.y));
+}
+
+void App::Impl::UpdateTitleHover(int x, int y) {
+    if (x == -1 && y == -1) {
+        titleMouseTracked_ = false;
+        if (titleHot_ != -1) {
+            titleHot_ = -1;
+            InvalidateTitleBar();
+        }
+        return;
+    }
+    if (y < 0 || y >= kTitleBarHeight) {
+        if (titleHot_ != -1) {
+            titleHot_ = -1;
+            InvalidateTitleBar();
+        }
+        return;
+    }
+    HDC dc = GetDC(hwnd_);
+    std::vector<RECT> menus;
+    RECT minR{}, maxR{}, closeR{};
+    ComputeTitleRects(dc, menus, minR, maxR, closeR);
+    ReleaseDC(hwnd_, dc);
+    POINT pt{x, y};
+    int hot = -1;
+    if (PtInRect(&closeR, pt)) hot = 102;
+    else if (PtInRect(&maxR, pt)) hot = 101;
+    else if (PtInRect(&minR, pt)) hot = 100;
+    else {
+        for (int i = 0; i < (int)menus.size(); ++i) {
+            if (PtInRect(&menus[(size_t)i], pt)) { hot = i; break; }
+        }
+    }
+    if (hot != titleHot_) {
+        titleHot_ = hot;
+        InvalidateTitleBar();
+    }
+}
+
+void App::Impl::PaintTitleBar(HDC dc, const RECT& rc) {
+    if (!dc || rc.right <= 0) return;
+    RECT bar{0, 0, rc.right, kTitleBarHeight};
+    HBRUSH bg = CreateSolidBrush(RGB(243, 243, 243));
+    FillRect(dc, &bar, bg);
+    DeleteObject(bg);
+    RECT border{0, kTitleBarHeight - 1, rc.right, kTitleBarHeight};
+    HBRUSH br = CreateSolidBrush(RGB(205, 205, 205));
+    FillRect(dc, &border, br);
+    DeleteObject(br);
+
+    std::vector<RECT> menus;
+    RECT minR{}, maxR{}, closeR{};
+    ComputeTitleRects(dc, menus, minR, maxR, closeR);
+
+    if (titleIcon_) {
+        DrawIconEx(dc, 8, (kTitleBarHeight - 16) / 2, titleIcon_, 16, 16, 0, nullptr, DI_NORMAL);
+    }
+
+    HGDIOBJ oldFont = SelectObject(dc, tabFont_ ? tabFont_ : uiFont_);
+    SetBkMode(dc, TRANSPARENT);
+    if (menu_) {
+        for (int i = 0; i < (int)menus.size(); ++i) {
+            RECT r = menus[(size_t)i];
+            if (titleHot_ == i) {
+                HBRUSH hb = CreateSolidBrush(RGB(224, 233, 245));
+                FillRect(dc, &r, hb);
+                DeleteObject(hb);
+            }
+            wchar_t buf[128] = {0};
+            GetMenuStringW(menu_, i, buf, 127, MF_BYPOSITION);
+            std::wstring label = buf;
+            label.erase(std::remove(label.begin(), label.end(), L'&'), label.end());
+            SetTextColor(dc, RGB(35, 42, 52));
+            DrawTextW(dc, label.c_str(), (int)label.size(), &r,
+                      DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        }
+    }
+
+    // Window title + version centered in the remaining drag area
+    int titleLeft = menus.empty() ? 34 : menus.back().right + 12;
+    int titleRight = minR.left - 12;
+    if (titleRight > titleLeft + 20) {
+        wchar_t tbuf[512] = {0};
+        GetWindowTextW(hwnd_, tbuf, 511);
+        RECT tr{titleLeft, 0, titleRight, kTitleBarHeight};
+        SetTextColor(dc, RGB(105, 112, 122));
+        DrawTextW(dc, tbuf, -1, &tr,
+                  DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    }
+
+    // Caption buttons (minimize / maximize-restore / close)
+    auto drawGlyph = [&](const RECT& r, int kind, bool hover) {
+        if (hover) {
+            HBRUSH hb = CreateSolidBrush(kind == 102 ? RGB(232, 17, 35) : RGB(226, 226, 226));
+            FillRect(dc, &r, hb);
+            DeleteObject(hb);
+        }
+        COLORREF col = (kind == 102 && hover) ? RGB(255, 255, 255) : RGB(55, 60, 68);
+        int cx = (r.left + r.right) / 2;
+        int cy = (r.top + r.bottom) / 2;
+        HPEN pen = CreatePen(PS_SOLID, 1, col);
+        HGDIOBJ op = SelectObject(dc, pen);
+        if (kind == 100) {
+            MoveToEx(dc, cx - 5, cy, nullptr);
+            LineTo(dc, cx + 5, cy);
+        } else if (kind == 101) {
+            if (IsZoomed(hwnd_)) {
+                RECT a{cx - 5, cy - 3, cx + 3, cy + 5};
+                Rectangle(dc, a.left, a.top, a.right, a.bottom);
+                MoveToEx(dc, cx - 3, cy - 3, nullptr);
+                LineTo(dc, cx - 3, cy - 5);
+                LineTo(dc, cx + 5, cy - 5);
+                LineTo(dc, cx + 5, cy + 3);
+                LineTo(dc, cx + 3, cy + 3);
+            } else {
+                Rectangle(dc, cx - 5, cy - 5, cx + 5, cy + 5);
+            }
+        } else if (kind == 102) {
+            MoveToEx(dc, cx - 5, cy - 5, nullptr);
+            LineTo(dc, cx + 5, cy + 5);
+            MoveToEx(dc, cx + 5, cy - 5, nullptr);
+            LineTo(dc, cx - 5, cy + 5);
+        }
+        SelectObject(dc, op);
+        DeleteObject(pen);
+    };
+    drawGlyph(minR, 100, titleHot_ == 100);
+    drawGlyph(maxR, 101, titleHot_ == 101);
+    drawGlyph(closeR, 102, titleHot_ == 102);
+
+    SelectObject(dc, oldFont);
 }
 
 void App::Impl::Layout() {
@@ -460,8 +707,8 @@ void App::Impl::Layout() {
     int statusH = 24;
     if (statusBar_) MoveWindow(statusBar_, 0, H - statusH, W, statusH, TRUE);
 
-    int contentY = tabH;
-    int contentH = std::max(0, H - tabH - statusH);
+    int contentY = kTitleBarHeight + tabH;
+    int contentH = std::max(0, H - contentY - statusH);
     bool showSidebar = showSftp_; // side pane open (rail always remains visible)
     int sidebarW = std::max(180, std::min(W - 240, sftpWidth_));
     int sideW = showSidebar ? sidebarW : kRailWidth;
@@ -471,7 +718,7 @@ void App::Impl::Layout() {
     // tabs stay to its right, matching the MobaXterm-style layout.
     if (quickEdit_) {
         int quickW = std::max(40, sidebarW - 6);
-        MoveWindow(quickEdit_, 4, 3, quickW, tabH - 6, TRUE);
+        MoveWindow(quickEdit_, 4, kTitleBarHeight + 3, quickW, tabH - 6, TRUE);
         ShowWindow(quickEdit_, SW_SHOW);
     }
     if (railWnd_) {
@@ -500,7 +747,7 @@ void App::Impl::Layout() {
     int rightX = sideW + gap;
     int rightW = std::max(1, W - rightX);
     int tabX = sidebarW;
-    if (tabBar_) MoveWindow(tabBar_, tabX, 0, std::max(1, W - tabX), tabH, TRUE);
+    if (tabBar_) MoveWindow(tabBar_, tabX, kTitleBarHeight, std::max(1, W - tabX), tabH, TRUE);
 
     for (int i = 0; i < (int)sessions_.size(); ++i) {
         Session* s = sessions_[(size_t)i].get();
@@ -514,6 +761,7 @@ void App::Impl::Layout() {
         // uncovered areas), so repaint it fully when the side pane is toggled/resized.
         InvalidateRect(hwnd_, nullptr, TRUE);
     }
+    InvalidateTitleBar();
     UpdateWindowTitle();
     UpdateStatusBar();
     UpdateTabBar();

@@ -1,5 +1,6 @@
 #include "dialogs.h"
 #include "resource.h"
+#include "KubaTermVersion.h"
 
 static std::wstring DlgGetText(HWND dlg, int id) {
     wchar_t buf[2048];
@@ -655,6 +656,7 @@ static INT_PTR CALLBACK AboutDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM l
             CenterDialog(dlg);
             LocalizeDialogTexts(dlg);
             SetWindowTextW(dlg, Tr(L"关于 KubaTerm", L"About KubaTerm"));
+            SetDlgItemTextW(dlg, IDC_ABOUT_VERSION, (std::wstring(L"KubaTerm ") + KUBATERM_VERSION).c_str());
             return TRUE;
         case WM_COMMAND:
             if (LOWORD(wParam) == IDOK || LOWORD(wParam) == IDCANCEL) {

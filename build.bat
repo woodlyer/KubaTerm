@@ -1,5 +1,11 @@
 @echo off
-setlocal
+setlocal EnableExtensions
+cd /d "%~dp0"
+if not exist VERSION (
+  echo 1.0.0>VERSION
+)
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$v=(Get-Content -Raw 'VERSION').Trim(); $p=$v.Split('.'); while($p.Count -lt 3){$p += '0'}; $p[2]=([int]$p[2]+1).ToString(); $nv=$p -join '.'; Set-Content -NoNewline -Path 'VERSION' -Value $nv; Write-Output ('KubaTerm version: ' + $nv)"
+if errorlevel 1 exit /b 1
 set "VSVARS=C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
 if not exist "%VSVARS%" set "VSVARS=C:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Auxiliary\Build\vcvars64.bat"
 if not exist "%VSVARS%" set "VSVARS=C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"

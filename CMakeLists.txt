@@ -5,6 +5,16 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" KUBATERM_VERSION)
+string(STRIP "${KUBATERM_VERSION}" KUBATERM_VERSION)
+string(REPLACE "." ";" _kuba_vparts "${KUBATERM_VERSION}")
+list(GET _kuba_vparts 0 KUBATERM_VERSION_MAJOR)
+list(GET _kuba_vparts 1 KUBATERM_VERSION_MINOR)
+list(GET _kuba_vparts 2 KUBATERM_VERSION_PATCH)
+set(KUBATERM_VERSION_COMMA "${KUBATERM_VERSION_MAJOR},${KUBATERM_VERSION_MINOR},${KUBATERM_VERSION_PATCH},0")
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/src/version.h.in" "${CMAKE_CURRENT_BINARY_DIR}/KubaTermVersion.h" @ONLY)
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/src/version.rc.in" "${CMAKE_CURRENT_BINARY_DIR}/version.rc" @ONLY)
+
 option(KUBATERM_BUILD_TESTS "Build SFTP transfer test executable" OFF)
 
 set(KUBATERM_SOURCES
@@ -32,11 +42,12 @@ configure_file(
     @ONLY
 )
 
-add_executable(KubaTerm WIN32 ${KUBATERM_SOURCES} "${CMAKE_CURRENT_BINARY_DIR}/runtime_assets.rc")
+add_executable(KubaTerm WIN32 ${KUBATERM_SOURCES} "${CMAKE_CURRENT_BINARY_DIR}/runtime_assets.rc" "${CMAKE_CURRENT_BINARY_DIR}/version.rc")
 
 target_include_directories(KubaTerm PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_BINARY_DIR}"
 )
 
 target_compile_definitions(KubaTerm PRIVATE

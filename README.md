@@ -136,6 +136,8 @@ cd /d D:\tmp\KubaTerm
 build.bat
 ```
 
+版本号保存在根目录 `VERSION` 文件（格式 `主.次.修订`）。每次运行 `build.bat` 会自动把修订号加一，并将版本写入标题栏、关于窗口和 exe 属性（产品名称 `KubaTerm`、产品版本、版权 `KubaTerm.com`）。当前版本：`1.0.3`。
+
 或直接使用 CMake：
 
 ```bat
@@ -177,6 +179,8 @@ src/
   common.cpp / common.h                          UTF-8、路径、对话框工具
   resource.h / app.rc / app.manifest / app.ico   资源与 Per-Monitor DPI 清单
   runtime_assets.rc.in                           内嵌运行库 DLL 与许可证资源模板
+  version.h.in / version.rc.in                   自动版本头与 exe VERSIONINFO 属性模板
+VERSION                                           当前版本号（build.bat 自动递增修订号）
 tests/
   sftp_transfer_test.cpp / build_sftp_test.bat   SFTP 自动化测试
 third_party/

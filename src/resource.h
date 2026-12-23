@@ -151,6 +151,7 @@
 
 // License dialog
 #define IDC_LICENSE_TEXT 1701
+#define IDC_ABOUT_VERSION 2201
 
 // Password prompt dialog
 #define IDC_PW_PROMPT 1801

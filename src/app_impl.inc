@@ -660,7 +660,7 @@ void App::Impl::OnHostKeyPrompt(HostKeyPrompt* p) {
 }
 
 void App::Impl::UpdateSavedMenu() {
-    HMENU root = GetMenu(hwnd_);
+    HMENU root = menu_;
     if (!root) return;
     HMENU sm = GetSubMenu(root, 0);
     if (!sm) return;
@@ -876,10 +876,57 @@ LRESULT App::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         case WM_SIZE:
             Layout();
             return 0;
+        case WM_NCCALCSIZE:
+            if (wParam) {
+                if (IsZoomed(hwnd)) {
+                    auto* params = (NCCALCSIZE_PARAMS*)lParam;
+                    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                    MONITORINFO mi{};
+                    mi.cbSize = sizeof(mi);
+                    if (mon && GetMonitorInfoW(mon, &mi)) params->rgrc[0] = mi.rcWork;
+                }
+                return 0;
+            }
+            break;
+        case WM_NCACTIVATE:
+            return TRUE;
+        case WM_NCPAINT:
+            return 0;
+        case WM_NCHITTEST: {
+            if (IsZoomed(hwnd)) return HTCLIENT;
+            POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            RECT wr{};
+            GetWindowRect(hwnd, &wr);
+            const int b = 6;
+            bool left = pt.x < wr.left + b;
+            bool right = pt.x >= wr.right - b;
+            bool top = pt.y < wr.top + b;
+            bool bottom = pt.y >= wr.bottom - b;
+            if (top && left) return HTTOPLEFT;
+            if (top && right) return HTTOPRIGHT;
+            if (bottom && left) return HTBOTTOMLEFT;
+            if (bottom && right) return HTBOTTOMRIGHT;
+            if (left) return HTLEFT;
+            if (right) return HTRIGHT;
+            if (top) return HTTOP;
+            if (bottom) return HTBOTTOM;
+            return HTCLIENT;
+        }
         case WM_GETMINMAXINFO: {
             auto* mmi = (MINMAXINFO*)lParam;
             mmi->ptMinTrackSize.x = 760;
-            mmi->ptMinTrackSize.y = 480;
+            mmi->ptMinTrackSize.y = 500;
+            HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO mi{};
+            mi.cbSize = sizeof(mi);
+            if (mon && GetMonitorInfoW(mon, &mi)) {
+                mmi->ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
+                mmi->ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
+                mmi->ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
+                mmi->ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
+                mmi->ptMaxTrackSize.x = mmi->ptMaxSize.x;
+                mmi->ptMaxTrackSize.y = mmi->ptMaxSize.y;
+            }
             return 0;
         }
         case WM_ERASEBKGND:
@@ -893,7 +940,7 @@ LRESULT App::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 FillRect(dc, &rc, GetSysColorBrush(COLOR_BTNFACE));
                 if (sessions_.empty()) {
                     int sideW = showSftp_ ? std::max(180, std::min((int)(rc.right - rc.left) - 240, sftpWidth_)) : 0;
-                    RECT termR{sideW + (showSftp_ ? 4 : 0), kTopBarHeight, rc.right, rc.bottom - 24};
+                    RECT termR{sideW + (showSftp_ ? 4 : 0), kTitleBarHeight + kTopBarHeight, rc.right, rc.bottom - 24};
                     HBRUSH dark = CreateSolidBrush(RGB(16, 16, 16));
                     FillRect(dc, &termR, dark);
                     DeleteObject(dark);
@@ -917,6 +964,7 @@ LRESULT App::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                         SelectObject(dc, old);
                     }
                 }
+                PaintTitleBar(dc, rc);
             }
             EndPaint(hwnd, &ps);
             return 0;
@@ -982,18 +1030,45 @@ LRESULT App::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         case WM_LBUTTONDOWN: {
             int x = GET_X_LPARAM(lParam);
             int y = GET_Y_LPARAM(lParam);
+            if (y >= 0 && y < kTitleBarHeight) {
+                HandleTitleMouseDown(x, y, false);
+                return 0;
+            }
             RECT rc;
             GetClientRect(hwnd, &rc);
-            if (showSftp_ && y >= 0 && y < rc.bottom - 24 &&
+            if (showSftp_ && y >= kTitleBarHeight + kTopBarHeight && y < rc.bottom - 24 &&
                 x >= sftpWidth_ - 4 && x <= sftpWidth_ + 8) {
                 draggingSplitter_ = true;
                 SetCapture(hwnd);
             }
             return 0;
         }
+        case WM_LBUTTONDBLCLK: {
+            int x = GET_X_LPARAM(lParam);
+            int y = GET_Y_LPARAM(lParam);
+            if (y >= 0 && y < kTitleBarHeight) {
+                HandleTitleMouseDown(x, y, true);
+                return 0;
+            }
+            return 0;
+        }
         case WM_MOUSEMOVE: {
+            int mx = GET_X_LPARAM(lParam), my = GET_Y_LPARAM(lParam);
+            if (my < kTitleBarHeight) {
+                if (!titleMouseTracked_) {
+                    TRACKMOUSEEVENT tme{};
+                    tme.cbSize = sizeof(tme);
+                    tme.dwFlags = TME_LEAVE;
+                    tme.hwndTrack = hwnd;
+                    TrackMouseEvent(&tme);
+                    titleMouseTracked_ = true;
+                }
+                UpdateTitleHover(mx, my);
+            } else {
+                UpdateTitleHover(-1, -1);
+            }
             if (draggingSplitter_) {
-                int x = GET_X_LPARAM(lParam);
+                int x = mx;
                 int nw = std::max(180, std::min(640, x));
                 if (nw != sftpWidth_) {
                     sftpWidth_ = nw;
@@ -1003,6 +1078,10 @@ LRESULT App::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             }
             return 0;
         }
+        case WM_MOUSELEAVE:
+            titleMouseTracked_ = false;
+            UpdateTitleHover(-1, -1);
+            return 0;
         case WM_LBUTTONUP: {
             if (draggingSplitter_) {
                 draggingSplitter_ = false;
@@ -1018,7 +1097,11 @@ LRESULT App::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 ScreenToClient(hwnd, &pt);
                 RECT rc;
                 GetClientRect(hwnd, &rc);
-                if (showSftp_ && pt.y >= 0 && pt.y < rc.bottom - 24 &&
+                if (pt.y < kTitleBarHeight) {
+                    SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+                    return TRUE;
+                }
+                if (showSftp_ && pt.y >= kTitleBarHeight + kTopBarHeight && pt.y < rc.bottom - 24 &&
                     pt.x >= sftpWidth_ - 4 && pt.x <= sftpWidth_ + 8) {
                     SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
                     return TRUE;
