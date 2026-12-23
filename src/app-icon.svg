@@ -10,10 +10,10 @@
   <rect x="10" y="10" width="236" height="236" rx="52" fill="none" stroke="#ffffff" stroke-opacity="0.27" stroke-width="6"/>
   <rect x="4" y="4" width="248" height="248" rx="58" fill="none" stroke="#042a84" stroke-opacity="0.78" stroke-width="4"/>
   <!-- Bold white K -->
-  <g fill="none" stroke="#ffffff" stroke-width="48" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M74 64 V172"/>
-    <path d="M94 128 L180 60"/>
-    <path d="M96 128 L184 172"/>
+  <g fill="none" stroke="#ffffff" stroke-width="34" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M78 62 V174"/>
+    <path d="M94 126 L182 64"/>
+    <path d="M96 126 L184 174"/>
   </g>
   <!-- Amber terminal cursor underline: K_ -->
   <rect x="60" y="212" width="136" height="20" rx="10" fill="#ffcc33" stroke="#a05200" stroke-opacity="0.82" stroke-width="3"/>

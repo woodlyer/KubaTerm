@@ -488,7 +488,7 @@ void App::Impl::ComputeTitleRects(HDC dc, std::vector<RECT>& menuRects, RECT& mi
     menuRects.clear();
     int count = menu_ ? GetMenuItemCount(menu_) : 0;
     HGDIOBJ oldFont = nullptr;
-    if (dc) oldFont = SelectObject(dc, tabFont_ ? tabFont_ : uiFont_);
+    if (dc) oldFont = SelectObject(dc, uiFont_ ? uiFont_ : tabFont_);
     int x = 30;
     for (int i = 0; i < count; ++i) {
         wchar_t buf[128] = {0};
@@ -622,7 +622,7 @@ void App::Impl::PaintTitleBar(HDC dc, const RECT& rc) {
         DrawIconEx(dc, 8, (kTitleBarHeight - 16) / 2, titleIcon_, 16, 16, 0, nullptr, DI_NORMAL);
     }
 
-    HGDIOBJ oldFont = SelectObject(dc, tabFont_ ? tabFont_ : uiFont_);
+    HGDIOBJ oldFont = SelectObject(dc, uiFont_ ? uiFont_ : tabFont_);
     SetBkMode(dc, TRANSPARENT);
     if (menu_) {
         for (int i = 0; i < (int)menus.size(); ++i) {
