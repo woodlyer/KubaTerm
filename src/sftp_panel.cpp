@@ -20,15 +20,13 @@ struct SftpPanel::Impl {
     HWND hwnd_ = nullptr;
     HWND notify_ = nullptr;
     HWND title_ = nullptr;
-    HWND pathEdit_ = nullptr;
+    HWND pathCombo_ = nullptr;
     HWND btnUp_ = nullptr;
     HWND btnRefresh_ = nullptr;
     HWND btnUpload_ = nullptr;
     HWND btnDownload_ = nullptr;
     HWND btnMkdir_ = nullptr;
-    HWND btnUploadDir_ = nullptr;
     HWND btnDelete_ = nullptr;
-    HWND btnRename_ = nullptr;
     HWND btnCancel_ = nullptr;
     HWND list_ = nullptr;
     HWND localPathEdit_ = nullptr;
@@ -169,8 +167,21 @@ void SftpPanel::setState(bool connected, bool connecting, bool busy, const std::
     impl_->path_ = path;
     impl_->entries_ = entries;
     impl_->status_ = status;
-    if (impl_->pathEdit_ && pathChanged) {
-        SetWindowTextW(impl_->pathEdit_, Utf8ToWide(path).c_str());
+    if (impl_->pathCombo_ && (pathChanged || connected)) {
+        if (connected && !path.empty()) {
+            std::wstring wp = Utf8ToWide(path);
+            HWND cb = impl_->pathCombo_;
+            int found = (int)SendMessageW(cb, CB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)wp.c_str());
+            if (found == CB_ERR) {
+                int count = (int)SendMessageW(cb, CB_GETCOUNT, 0, 0);
+                SendMessageW(cb, CB_INSERTSTRING, 0, (LPARAM)wp.c_str());
+                while ((int)SendMessageW(cb, CB_GETCOUNT, 0, 0) > 16) {
+                    SendMessageW(cb, CB_DELETESTRING, (WPARAM)15, 0);
+                }
+                (void)count;
+            }
+        }
+        if (pathChanged) SetWindowTextW(impl_->pathCombo_, Utf8ToWide(path).c_str());
     }
     if (entriesChanged || pathChanged) impl_->refreshList();
     impl_->updateControls();
@@ -237,8 +248,6 @@ void SftpPanel::refreshLocalization() {
     tip(impl_->btnUpload_, L"上传文件", L"Upload files");
     tip(impl_->btnRefresh_, L"刷新 / 重新连接", L"Refresh / Reconnect");
     tip(impl_->btnMkdir_, L"新建文件夹", L"New folder");
-    tip(impl_->btnUploadDir_, L"上传文件夹", L"Upload folder");
-    tip(impl_->btnRename_, L"重命名", L"Rename");
     tip(impl_->btnDelete_, L"删除选中项", L"Delete selected");
     tip(impl_->btnCancel_, L"取消传输", L"Cancel transfer");
     tip(impl_->btnQueueToggle_, L"显示/隐藏传输队列", L"Show/hide transfer queue");
@@ -530,20 +539,23 @@ LRESULT SftpPanel::Impl::handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             title_ = MakeControl(L"STATIC", L"SFTP", SS_LEFT | SS_CENTERIMAGE, 0, hwnd, IDC_SFTP_TITLE, font_);
             filterEdit_ = MakeControl(L"EDIT", L"", ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, hwnd, IDC_SFTP_FILTER, font_);
             SendMessageW(filterEdit_, EM_SETCUEBANNER, TRUE, (LPARAM)Tr(L"过滤当前目录...", L"Filter current folder..."));
-            pathEdit_ = MakeControl(L"EDIT", L"", ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, hwnd, IDC_SFTP_PATH, font_);
-            SetWindowSubclass(pathEdit_, PathEditSubclass, 1, (DWORD_PTR)this);
+            pathCombo_ = MakeControl(L"COMBOBOX", L"", CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP, 0, hwnd, IDC_SFTP_PATH, font_);
+            SendMessageW(pathCombo_, CB_ADDSTRING, 0, (LPARAM)L"/");
+            SendMessageW(pathCombo_, CB_ADDSTRING, 0, (LPARAM)L"/tmp");
+            SendMessageW(pathCombo_, CB_ADDSTRING, 0, (LPARAM)L"/var/log");
+            SendMessageW(pathCombo_, CB_ADDSTRING, 0, (LPARAM)L"/etc");
+            HWND comboEdit = GetWindow(pathCombo_, GW_CHILD);
+            if (comboEdit) SetWindowSubclass(comboEdit, PathEditSubclass, 1, (DWORD_PTR)this);
 
             btnUp_ = MakeControl(L"BUTTON", L"\u2191", BS_PUSHBUTTON | WS_TABSTOP, 0, hwnd, IDC_SFTP_UP, iconFont_);
             btnDownload_ = MakeControl(L"BUTTON", L"\u2193", BS_PUSHBUTTON | WS_TABSTOP, 0, hwnd, IDC_SFTP_DOWNLOAD, iconFont_);
             btnUpload_ = MakeControl(L"BUTTON", L"\u21A5", BS_PUSHBUTTON | WS_TABSTOP, 0, hwnd, IDC_SFTP_UPLOAD, iconFont_);
             btnRefresh_ = MakeControl(L"BUTTON", L"\u21BB", BS_PUSHBUTTON | WS_TABSTOP, 0, hwnd, IDC_SFTP_REFRESH, iconFont_);
             btnMkdir_ = MakeControl(L"BUTTON", L"+", BS_PUSHBUTTON | WS_TABSTOP, 0, hwnd, IDC_SFTP_MKDIR, iconFont_);
-            btnUploadDir_ = MakeControl(L"BUTTON", L"\u2934", BS_PUSHBUTTON | WS_TABSTOP, 0, hwnd, IDC_SFTP_UPLOAD_DIR, iconFont_);
-            btnRename_ = MakeControl(L"BUTTON", L"\u270E", BS_PUSHBUTTON | WS_TABSTOP, 0, hwnd, IDC_SFTP_RENAME, iconFont_);
             btnDelete_ = MakeControl(L"BUTTON", L"\u2715", BS_PUSHBUTTON | WS_TABSTOP, 0, hwnd, IDC_SFTP_DELETE, iconFont_);
             btnCancel_ = MakeControl(L"BUTTON", L"\u25A0", BS_PUSHBUTTON | WS_TABSTOP, 0, hwnd, IDC_SFTP_CANCEL, iconFont_);
             btnQueueToggle_ = MakeControl(L"BUTTON", L"\u2630", BS_PUSHBUTTON | WS_TABSTOP, 0, hwnd, IDC_SFTP_QUEUE_TOGGLE, iconFont_);
-            for (HWND b : {btnUp_, btnDownload_, btnUpload_, btnRefresh_, btnMkdir_, btnUploadDir_, btnRename_, btnDelete_, btnCancel_, btnQueueToggle_}) {
+            for (HWND b : {btnUp_, btnDownload_, btnUpload_, btnRefresh_, btnMkdir_, btnDelete_, btnCancel_, btnQueueToggle_}) {
                 LONG_PTR st = GetWindowLongPtrW(b, GWL_STYLE);
                 st = (st & ~BS_TYPEMASK) | BS_OWNERDRAW;
                 SetWindowLongPtrW(b, GWL_STYLE, st);
@@ -570,8 +582,6 @@ LRESULT SftpPanel::Impl::handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 addTip(btnUpload_, L"Upload files");
                 addTip(btnRefresh_, L"Refresh / Reconnect");
                 addTip(btnMkdir_, L"New folder");
-                addTip(btnUploadDir_, L"Upload folder");
-                addTip(btnRename_, L"Rename");
                 addTip(btnDelete_, L"Delete selected");
                 addTip(btnCancel_, L"Cancel transfer");
                 addTip(btnQueueToggle_, L"Show/hide transfer queue");
@@ -663,7 +673,17 @@ LRESULT SftpPanel::Impl::handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         case WM_COMMAND: {
             int id = LOWORD(wParam);
             int code = HIWORD(wParam);
-            if (id == IDC_SFTP_PATH && code == EN_CHANGE) return 0;
+            if (id == IDC_SFTP_PATH && code == CBN_SELCHANGE) {
+                int sel = (int)SendMessageW(pathCombo_, CB_GETCURSEL, 0, 0);
+                if (sel >= 0) {
+                    wchar_t buf[2048] = {0};
+                    SendMessageW(pathCombo_, CB_GETLBTEXT, (WPARAM)sel, (LPARAM)buf);
+                    navigate(WideToUtf8(TrimW(buf)));
+                    SetFocus(list_);
+                }
+                return 0;
+            }
+            if (id == IDC_SFTP_PATH && code == CBN_EDITCHANGE) return 0;
             if (id == IDC_SFTP_FILTER && code == EN_CHANGE) {
                 wchar_t buf[256]; buf[0] = 0;
                 if (filterEdit_) GetWindowTextW(filterEdit_, buf, 256);
@@ -805,9 +825,9 @@ void SftpPanel::Impl::layout() {
     MoveWindow(title_, m + 2, y, 38, 18, TRUE);
     MoveWindow(filterEdit_, m + 42, y - 2, std::max(40, W - 2 * m - 42), 22, TRUE);
     y += 22;
-    const int bw = 30;
-    const int bh = 28;
-    const int bgap = 3;
+    const int bw = 24;
+    const int bh = 24;
+    const int bgap = 2;
     int perRow = std::max(1, (W - 2 * m + bgap) / (bw + bgap));
     int bx = m, by = y, placed = 0;
     auto placeBtn = [&](HWND b) {
@@ -822,13 +842,11 @@ void SftpPanel::Impl::layout() {
     placeBtn(btnUpload_);
     placeBtn(btnRefresh_);
     placeBtn(btnMkdir_);
-    placeBtn(btnUploadDir_);
-    placeBtn(btnRename_);
     placeBtn(btnDelete_);
     placeBtn(btnCancel_);
     placeBtn(btnQueueToggle_);
     y = by + bh + 5;
-    MoveWindow(pathEdit_, m, y, std::max(60, W - 2 * m), 22, TRUE);
+    MoveWindow(pathCombo_, m, y, std::max(60, W - 2 * m), 200, TRUE);
     y += 26;
 
     int statusH = 18;
@@ -868,13 +886,11 @@ void SftpPanel::Impl::updateControls() {
     EnableWindow(btnUp_, connected_ && path_ != "/");
     EnableWindow(btnRefresh_, TRUE);
     EnableWindow(btnUpload_, canOps);
-    EnableWindow(btnUploadDir_, canOps);
     EnableWindow(btnDownload_, canOps);
     EnableWindow(btnMkdir_, canOps);
     EnableWindow(btnDelete_, canOps);
-    EnableWindow(btnRename_, canOps);
     EnableWindow(btnCancel_, connected_ && busy_);
-    EnableWindow(pathEdit_, TRUE);
+    EnableWindow(pathCombo_, TRUE);
     EnableWindow(list_, TRUE);
     if (localPathEdit_) EnableWindow(localPathEdit_, TRUE);
     if (btnLocalUp_) EnableWindow(btnLocalUp_, TRUE);
