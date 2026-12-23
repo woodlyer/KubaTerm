@@ -15,3 +15,6 @@ tests/*.exe
 # Temporary files
 *.tmp
 *.bak
+
+# Unused design drafts
+assets/nouse/
