@@ -561,6 +561,28 @@ void App::Impl::OnSftpResult(SftpResult* r) {
                 if (r->ok) {
                     PendingEdit pe = pit->second;
                     pendingEdits_.erase(pit);
+                    if (pe.program == L"__internal__") {
+                        int sid = pe.sessionId;
+                        std::string remote = pe.remote;
+                        ShowInternalEditor(hwnd_, pe.local, pe.name,
+                            [this, sid, remote](const std::wstring& savedPath) {
+                                Session* rs = FindSession(sid);
+                                if (!rs || !rs->sftp || !rs->sf.connected) return;
+                                rs->sftpPending++;
+                                rs->sf.busy = true;
+                                int job = rs->sftp->upload(savedPath, remote, 0);
+                                AddTransferItem(rs, job, 0,
+                                    std::wstring(Tr(L"上传 ", L"Upload ")) + Utf8ToWide(RemoteBaseName(remote)),
+                                    savedPath, remote, "", false, 0);
+                                rs->sf.status = Tr(L"正在上传...", L"Uploading...");
+                                if (IsActive(rs)) UpdateSftpPanelForActive();
+                                UpdateStatusBar();
+                            });
+                        s->sf.status = std::wstring(Tr(L"已用内置编辑器打开 ", L"Opened in built-in editor: ")) + pe.name;
+                        s->sf.busy = (s->sftpPending > 0);
+                        UpdateTransfersPanel(s);
+                        break;
+                    }
                     std::wstring program = pe.program;
                     if (program.empty()) {
                         std::wstring ext = L"*";

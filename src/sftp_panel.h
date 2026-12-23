@@ -39,8 +39,11 @@ public:
     std::function<void(const std::string& path)> onMkdir;
     std::function<void(const std::string& path, bool isDir)> onDelete;
     std::function<void(const std::string& oldPath, const std::string& newPath)> onRename;
+    std::function<void(const std::string& remote, const std::wstring& name)> onOpenRemoteInternal;
     std::function<void(const std::string& remote, const std::wstring& name)> onEditRemote;
+    std::function<void(const std::string& remote, const std::wstring& name)> onOpenRemoteDefault;
     std::function<void(const std::string& remote, const std::wstring& name, const std::wstring& program)> onEditRemoteWith;
+    std::function<void(const std::string& remote)> onCopyPathToTerminal;
     std::function<void(bool visible)> onQueueVisibilityChanged;
     std::function<void(int jobId)> onRetryTransfer;
     std::function<void()> onClearDoneTransfers;

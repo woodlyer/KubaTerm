@@ -250,6 +250,119 @@ void SftpPanel::refreshLocalization() {
 // ===========================================================================
 // Impl
 // ===========================================================================
+
+static COLORREF BlendColor(COLORREF a, COLORREF b, int t) {
+    int ra = GetRValue(a), ga = GetGValue(a), ba = GetBValue(a);
+    int rb = GetRValue(b), gb = GetGValue(b), bb = GetBValue(b);
+    int r = (ra * (100 - t) + rb * t) / 100;
+    int g = (ga * (100 - t) + gb * t) / 100;
+    int bl = (ba * (100 - t) + bb * t) / 100;
+    return RGB(r, g, bl);
+}
+
+static void DrawSftpIcon(HDC dc, int id, int cx, int cy, bool disabled) {
+    int alpha = disabled ? 55 : 0;
+    auto col = [&](int r, int g, int b) -> COLORREF {
+        COLORREF c = RGB(r, g, b);
+        if (alpha) return BlendColor(c, RGB(240, 240, 240), alpha);
+        return c;
+    };
+    HPEN bluePen = CreatePen(PS_SOLID, 2, col(20, 110, 220));
+    HPEN greenPen = CreatePen(PS_SOLID, 2, col(20, 150, 80));
+    HPEN redPen = CreatePen(PS_SOLID, 2, col(215, 45, 45));
+    HPEN orangePen = CreatePen(PS_SOLID, 2, col(220, 130, 20));
+    HPEN grayPen = CreatePen(PS_SOLID, 2, col(95, 105, 120));
+    HPEN darkPen = CreatePen(PS_SOLID, 2, col(45, 55, 70));
+    HBRUSH folderBrush = CreateSolidBrush(col(255, 190, 45));
+    HBRUSH folderLight = CreateSolidBrush(col(255, 216, 102));
+    HBRUSH blueBrush = CreateSolidBrush(col(45, 135, 235));
+    HBRUSH greenBrush = CreateSolidBrush(col(45, 175, 95));
+    HBRUSH redBrush = CreateSolidBrush(col(225, 65, 65));
+    HBRUSH whiteBrush = CreateSolidBrush(col(250, 250, 250));
+    auto arrowDown = [&](HPEN pen, int x, int y, int len) {
+        HGDIOBJ op = SelectObject(dc, pen);
+        MoveToEx(dc, x, y - len, nullptr); LineTo(dc, x, y);
+        MoveToEx(dc, x - 5, y - 5, nullptr); LineTo(dc, x, y);
+        LineTo(dc, x + 5, y - 5);
+        SelectObject(dc, op);
+    };
+    auto arrowUp = [&](HPEN pen, int x, int y, int len) {
+        HGDIOBJ op = SelectObject(dc, pen);
+        MoveToEx(dc, x, y + len, nullptr); LineTo(dc, x, y);
+        MoveToEx(dc, x - 5, y + 5, nullptr); LineTo(dc, x, y);
+        LineTo(dc, x + 5, y + 5);
+        SelectObject(dc, op);
+    };
+    auto drawFolder = [&](int x, int y, int w, int h, bool light) {
+        HGDIOBJ ob = SelectObject(dc, light ? folderLight : folderBrush);
+        HGDIOBJ op = SelectObject(dc, darkPen);
+        Rectangle(dc, x, y + 4, x + w, y + h);
+        Rectangle(dc, x, y, x + w / 2, y + 5);
+        SelectObject(dc, op); SelectObject(dc, ob);
+    };
+    auto drawTray = [&](HPEN pen) {
+        HGDIOBJ op = SelectObject(dc, pen);
+        MoveToEx(dc, cx - 8, cy + 4, nullptr);
+        LineTo(dc, cx - 8, cy + 8);
+        LineTo(dc, cx + 8, cy + 8);
+        LineTo(dc, cx + 8, cy + 4);
+        SelectObject(dc, op);
+    };
+    if (id == IDC_SFTP_UP) {
+        drawFolder(cx - 9, cy - 8, 18, 15, false);
+        arrowUp(bluePen, cx, cy - 2, 5);
+    } else if (id == IDC_SFTP_DOWNLOAD) {
+        drawTray(grayPen);
+        arrowDown(bluePen, cx, cy + 5, 11);
+    } else if (id == IDC_SFTP_UPLOAD) {
+        drawTray(grayPen);
+        arrowUp(greenPen, cx, cy - 7, 13);
+    } else if (id == IDC_SFTP_REFRESH) {
+        HGDIOBJ op = SelectObject(dc, bluePen);
+        Arc(dc, cx - 8, cy - 8, cx + 8, cy + 8, cx + 6, cy - 5, cx - 7, cy + 2);
+        Arc(dc, cx - 8, cy - 8, cx + 8, cy + 8, cx - 6, cy + 5, cx + 7, cy - 2);
+        SelectObject(dc, op);
+    } else if (id == IDC_SFTP_MKDIR) {
+        drawFolder(cx - 9, cy - 8, 18, 15, true);
+        HGDIOBJ op = SelectObject(dc, greenPen);
+        MoveToEx(dc, cx + 3, cy + 1, nullptr); LineTo(dc, cx + 3, cy + 8);
+        MoveToEx(dc, cx - 1, cy + 4, nullptr); LineTo(dc, cx + 7, cy + 4);
+        SelectObject(dc, op);
+    } else if (id == IDC_SFTP_UPLOAD_DIR) {
+        drawFolder(cx - 9, cy - 6, 18, 14, true);
+        arrowUp(greenPen, cx, cy - 2, 4);
+    } else if (id == IDC_SFTP_RENAME) {
+        HGDIOBJ op = SelectObject(dc, orangePen);
+        MoveToEx(dc, cx - 7, cy + 7, nullptr); LineTo(dc, cx + 6, cy - 6);
+        MoveToEx(dc, cx - 9, cy + 9, nullptr); LineTo(dc, cx - 5, cy + 8);
+        SelectObject(dc, op);
+    } else if (id == IDC_SFTP_DELETE) {
+        HGDIOBJ op = SelectObject(dc, redPen);
+        MoveToEx(dc, cx - 7, cy - 7, nullptr); LineTo(dc, cx + 7, cy + 7);
+        MoveToEx(dc, cx + 7, cy - 7, nullptr); LineTo(dc, cx - 7, cy + 7);
+        SelectObject(dc, op);
+    } else if (id == IDC_SFTP_CANCEL) {
+        HGDIOBJ ob = SelectObject(dc, redBrush);
+        HGDIOBJ op = SelectObject(dc, redPen);
+        Rectangle(dc, cx - 6, cy - 6, cx + 6, cy + 6);
+        SelectObject(dc, op); SelectObject(dc, ob);
+    } else if (id == IDC_SFTP_QUEUE_TOGGLE) {
+        HGDIOBJ op = SelectObject(dc, grayPen);
+        for (int i = 0; i < 3; ++i) {
+            int y = cy - 6 + i * 6;
+            MoveToEx(dc, cx - 8, y, nullptr); LineTo(dc, cx + 8, y);
+        }
+        SelectObject(dc, op);
+        HGDIOBJ ob = SelectObject(dc, blueBrush);
+        Ellipse(dc, cx - 7, cy - 8, cx - 3, cy - 4);
+        SelectObject(dc, ob);
+    }
+    DeleteObject(bluePen); DeleteObject(greenPen); DeleteObject(redPen);
+    DeleteObject(orangePen); DeleteObject(grayPen); DeleteObject(darkPen);
+    DeleteObject(folderBrush); DeleteObject(folderLight); DeleteObject(blueBrush);
+    DeleteObject(greenBrush); DeleteObject(redBrush); DeleteObject(whiteBrush);
+}
+
 bool SftpPanel::Impl::create(SftpPanel* owner, HWND parent, HWND notify) {
     owner_ = owner;
     notify_ = notify;
@@ -430,6 +543,11 @@ LRESULT SftpPanel::Impl::handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             btnDelete_ = MakeControl(L"BUTTON", L"\u2715", BS_PUSHBUTTON | WS_TABSTOP, 0, hwnd, IDC_SFTP_DELETE, iconFont_);
             btnCancel_ = MakeControl(L"BUTTON", L"\u25A0", BS_PUSHBUTTON | WS_TABSTOP, 0, hwnd, IDC_SFTP_CANCEL, iconFont_);
             btnQueueToggle_ = MakeControl(L"BUTTON", L"\u2630", BS_PUSHBUTTON | WS_TABSTOP, 0, hwnd, IDC_SFTP_QUEUE_TOGGLE, iconFont_);
+            for (HWND b : {btnUp_, btnDownload_, btnUpload_, btnRefresh_, btnMkdir_, btnUploadDir_, btnRename_, btnDelete_, btnCancel_, btnQueueToggle_}) {
+                LONG_PTR st = GetWindowLongPtrW(b, GWL_STYLE);
+                st = (st & ~BS_TYPEMASK) | BS_OWNERDRAW;
+                SetWindowLongPtrW(b, GWL_STYLE, st);
+            }
             statusLabel_ = MakeControl(L"STATIC", Tr(L"未连接", L"Not connected"), SS_LEFT | SS_CENTERIMAGE | SS_PATHELLIPSIS, 0, hwnd, IDC_SFTP_STATUS, font_);
 
             tooltip_ = CreateWindowExW(0, TOOLTIPS_CLASSW, nullptr,
@@ -640,6 +758,29 @@ LRESULT SftpPanel::Impl::handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         case WM_KEYDOWN: {
             if (handleNavKey(msg, wParam)) return 0;
             break;
+        }
+        case WM_DRAWITEM: {
+            auto* di = (DRAWITEMSTRUCT*)lParam;
+            if (!di) break;
+            HDC dc = di->hDC;
+            RECT r = di->rcItem;
+            bool pressed = (di->itemState & ODS_SELECTED) != 0;
+            bool disabled = (di->itemState & ODS_DISABLED) != 0;
+            bool focused = (di->itemState & ODS_FOCUS) != 0;
+            COLORREF bg = pressed ? RGB(214, 224, 238) : RGB(242, 244, 247);
+            HBRUSH b = CreateSolidBrush(bg);
+            FillRect(dc, &r, b);
+            DeleteObject(b);
+            HPEN border = CreatePen(PS_SOLID, 1, focused ? RGB(70, 130, 200) : RGB(205, 211, 220));
+            HGDIOBJ op = SelectObject(dc, border);
+            HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+            RoundRect(dc, r.left, r.top, r.right, r.bottom, 5, 5);
+            SelectObject(dc, ob);
+            SelectObject(dc, op);
+            DeleteObject(border);
+            int id = (int)di->CtlID;
+            DrawSftpIcon(dc, id, (r.left + r.right) / 2, (r.top + r.bottom) / 2, disabled);
+            return TRUE;
         }
         case WM_NCDESTROY:
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -1138,31 +1279,32 @@ void SftpPanel::Impl::showRemoteContextMenu(int screenX, int screenY) {
     auto sel = selectedEntries();
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
-    AppendMenuW(menu, MF_STRING | (sel.empty() ? MF_GRAYED : MF_ENABLED), 1, selected_entries_open_text());
     bool canEdit = (sel.size() == 1 && !sel[0].isDir);
-    AppendMenuW(menu, MF_STRING | (canEdit ? MF_ENABLED : MF_GRAYED), 2, Tr(L"编辑远程文件", L"Edit remote file"));
+    AppendMenuW(menu, MF_STRING | (canEdit ? MF_ENABLED : MF_GRAYED), 20, Tr(L"打开", L"Open"));
+    AppendMenuW(menu, MF_STRING | (canEdit ? MF_ENABLED : MF_GRAYED), 21, Tr(L"用默认文本编辑器打开", L"Open with default text editor"));
     AppendMenuW(menu, MF_STRING | (canEdit ? MF_ENABLED : MF_GRAYED), 10, Tr(L"打开方式...", L"Open with..."));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING | (sel.size() == 1 ? MF_ENABLED : MF_GRAYED), 3, Tr(L"重命名", L"Rename"));
-    AppendMenuW(menu, MF_STRING | (sel.empty() ? MF_GRAYED : MF_ENABLED), 4, Tr(L"删除", L"Delete"));
-    AppendMenuW(menu, MF_STRING | (sel.size() == 1 ? MF_ENABLED : MF_GRAYED), 5, Tr(L"属性/权限...", L"Properties / Permissions..."));
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, 6, Tr(L"复制路径", L"Copy path"));
     bool hasFiles = false;
     for (auto& e : sel) if (!e.isDir) hasFiles = true;
-    AppendMenuW(menu, MF_STRING | (hasFiles ? MF_ENABLED : MF_GRAYED), 7, Tr(L"下载并复制到剪贴板（可粘贴到资源管理器）", L"Download && copy to clipboard (paste into Explorer)"));
-    AppendMenuW(menu, MF_STRING | (showHidden_ ? MF_CHECKED : MF_UNCHECKED), 8, Tr(L"显示隐藏文件", L"Show hidden files"));
+    AppendMenuW(menu, MF_STRING | (hasFiles ? MF_ENABLED : MF_GRAYED), 7, Tr(L"下载", L"Download"));
+    AppendMenuW(menu, MF_STRING | (sel.empty() ? MF_GRAYED : MF_ENABLED), 4, Tr(L"删除", L"Delete"));
+    AppendMenuW(menu, MF_STRING | (sel.size() == 1 ? MF_ENABLED : MF_GRAYED), 3, Tr(L"重命名", L"Rename"));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING | (sel.empty() ? MF_GRAYED : MF_ENABLED), 6, Tr(L"复制文件路径", L"Copy file path"));
+    AppendMenuW(menu, MF_STRING | (sel.empty() ? MF_GRAYED : MF_ENABLED), 11, Tr(L"复制文件路径到终端", L"Copy file path to terminal"));
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING | (sel.size() == 1 ? MF_ENABLED : MF_GRAYED), 5, Tr(L"属性/权限...", L"Properties / Permissions..."));
+    AppendMenuW(menu, MF_STRING | (showHidden_ ? MF_CHECKED : MF_UNCHECKED), 8, Tr(L"显示隐藏文件", L"Show hidden files"));
     AppendMenuW(menu, MF_STRING, 9, Tr(L"刷新", L"Refresh"));
     SetForegroundWindow(hwnd_);
     int cmd = (int)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screenX, screenY, 0, hwnd_, nullptr);
     DestroyMenu(menu);
-    if (cmd == 1) {
-        if (sel.size() == 1 && sel[0].isDir) navigate(RemoteJoin(path_, sel[0].name));
-        else doDownloadSelected();
-    } else if (cmd == 2 && sel.size() == 1 && !sel[0].isDir) {
+    if (cmd == 20 && sel.size() == 1 && !sel[0].isDir) {
         std::string remote = RemoteJoin(path_, sel[0].name);
-        if (owner_ && owner_->onEditRemote) owner_->onEditRemote(remote, Utf8ToWide(sel[0].name));
+        if (owner_ && owner_->onOpenRemoteInternal) owner_->onOpenRemoteInternal(remote, Utf8ToWide(sel[0].name));
+    } else if (cmd == 21 && sel.size() == 1 && !sel[0].isDir) {
+        std::string remote = RemoteJoin(path_, sel[0].name);
+        if (owner_ && owner_->onOpenRemoteDefault) owner_->onOpenRemoteDefault(remote, Utf8ToWide(sel[0].name));
     } else if (cmd == 10 && sel.size() == 1 && !sel[0].isDir) {
         std::wstring program = PickOpenFile(hwnd_, false, nullptr);
         if (!program.empty()) {
@@ -1182,6 +1324,11 @@ void SftpPanel::Impl::showRemoteContextMenu(int screenX, int screenY) {
             paths += Utf8ToWide(RemoteJoin(path_, e.name));
         }
         CopyToClipboardText(hwnd_, paths);
+    } else if (cmd == 11) {
+        if (sel.size() == 1) {
+            std::string remote = RemoteJoin(path_, sel[0].name);
+            if (owner_ && owner_->onCopyPathToTerminal) owner_->onCopyPathToTerminal(remote);
+        }
     } else if (cmd == 7) {
         doCopyFilesToClipboard();
     } else if (cmd == 8) {

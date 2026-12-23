@@ -5,6 +5,7 @@
 #include "sftp_client.h"
 #include "sftp_panel.h"
 #include "dialogs.h"
+#include "editor.h"
 #include "resource.h"
 #include <shellapi.h>
 #include <shlobj.h>
@@ -200,6 +201,7 @@ struct App::Impl {
     void ClearDoneTransfers(Session* s);
     void EditRemoteFile(Session* s, const std::string& remote, const std::wstring& name,
                         const std::wstring& programOverride = L"");
+    void OpenRemoteBuiltin(Session* s, const std::string& remote, const std::wstring& name);
     void CheckEditWatches();
     void DownloadFilesToClipboard(Session* s, const std::vector<std::string>& remotes);
     void FinishClipboardIfReady();
@@ -1540,6 +1542,20 @@ std::wstring App::Impl::BuildEditTempPath(int sessionId, const std::wstring& nam
     return JoinPathW(dir, name);
 }
 
+void App::Impl::OpenRemoteBuiltin(Session* s, const std::string& remote, const std::wstring& name) {
+    if (!s || !s->sftp || !s->sf.connected) return;
+    std::wstring local = BuildEditTempPath(s->id, name);
+    int jobId = s->sftp->download(remote, local);
+    s->sftpPending++;
+    s->sf.busy = true;
+    pendingEdits_[jobId] = PendingEdit{s->id, remote, local, name, L"__internal__"};
+    AddTransferItem(s, jobId, 6, std::wstring(Tr(L"打开下载 ", L"Open download ")) + name,
+                    local, remote);
+    s->sf.status = std::wstring(Tr(L"正在下载 ", L"Downloading ")) + name + L"...";
+    if (IsActive(s)) UpdateSftpPanelForActive();
+    UpdateStatusBar();
+}
+
 void App::Impl::EditRemoteFile(Session* s, const std::string& remote, const std::wstring& name,
                                const std::wstring& programOverride) {
     if (!s || !s->sftp || !s->sf.connected) return;
@@ -1551,6 +1567,8 @@ void App::Impl::EditRemoteFile(Session* s, const std::string& remote, const std:
         auto it = config.openWith.find(ext);
         if (it != config.openWith.end()) program = it->second;
         if (program.empty()) program = config.externalEditor;
+    } else if (program == L"__default__") {
+        program = config.externalEditor;
     }
     std::wstring local = BuildEditTempPath(s->id, name);
     int jobId = s->sftp->download(remote, local);
@@ -1698,9 +1716,21 @@ void App::Impl::SetupSftpCallbacks() {
         if (IsActive(s)) UpdateSftpPanelForActive();
         UpdateStatusBar();
     };
+    sftpPanel_->onOpenRemoteInternal = [this](const std::string& remote, const std::wstring& name) {
+        Session* s = ActiveSession();
+        OpenRemoteBuiltin(s, remote, name);
+    };
     sftpPanel_->onEditRemote = [this](const std::string& remote, const std::wstring& name) {
         Session* s = ActiveSession();
-        EditRemoteFile(s, remote, name);
+        OpenRemoteBuiltin(s, remote, name);
+    };
+    sftpPanel_->onOpenRemoteDefault = [this](const std::string& remote, const std::wstring& name) {
+        Session* s = ActiveSession();
+        EditRemoteFile(s, remote, name, L"__default__");
+    };
+    sftpPanel_->onCopyPathToTerminal = [this](const std::string& remote) {
+        Session* s = ActiveSession();
+        if (s && s->connected && s->shell) s->shell->send(remote);
     };
     sftpPanel_->onEditRemoteWith = [this](const std::string& remote, const std::wstring& name, const std::wstring& program) {
         Session* s = ActiveSession();

@@ -28,6 +28,7 @@ set(KUBATERM_SOURCES
     src/sftp_panel.cpp
     src/dialogs.cpp
     src/app.cpp
+    src/editor.cpp
     src/app.rc
 )
 
