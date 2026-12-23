@@ -538,12 +538,16 @@ struct AuthSpec {
     bool useAgent = false;
 };
 
-static bool AuthenticateSession(LIBSSH2_SESSION* session, const AuthSpec& a, std::string& err) {
+static bool AuthenticateSession(LIBSSH2_SESSION* session, const AuthSpec& a, std::string& err,
+                                std::string* methodsOut = nullptr) {
     bool ok = false;
     std::string triedErr;
 
     char* methodsPtr = libssh2_userauth_list(session, a.user.c_str(), (unsigned int)a.user.size());
     std::string methods = methodsPtr ? methodsPtr : "";
+    if (methodsOut) *methodsOut = methods;
+    // "none" authentication may already be accepted by the server (no password required).
+    if (libssh2_userauth_authenticated(session)) return true;
 
     if (a.useAgent) {
         std::string agentErr = "SSH agent authentication failed";
@@ -618,7 +622,7 @@ static bool AuthenticateSession(LIBSSH2_SESSION* session, const AuthSpec& a, std
         }
     }
 
-    if (!ok && !a.password.empty()) {
+    if (!ok) {
         if (methods.empty() || methods.find("password") != std::string::npos) {
             int rc = libssh2_userauth_password_ex(
                 session, a.user.c_str(), (unsigned int)a.user.size(),
@@ -629,7 +633,8 @@ static bool AuthenticateSession(LIBSSH2_SESSION* session, const AuthSpec& a, std
                 triedErr = "Password authentication failed: " + SessionError(session);
             }
         }
-        if (!ok && (methods.empty() || methods.find("keyboard-interactive") != std::string::npos)) {
+        if (!ok && !a.password.empty() &&
+            (methods.empty() || methods.find("keyboard-interactive") != std::string::npos)) {
             void** abstract = libssh2_session_abstract(session);
             if (abstract) *abstract = (void*)&a.password;
             int rc = libssh2_userauth_keyboard_interactive_ex(
@@ -659,7 +664,7 @@ static bool AuthenticateSession(LIBSSH2_SESSION* session, const AuthSpec& a, std
     return true;
 }
 
-bool SshTransport::authenticate(const SshParams& p, std::string& err) {
+bool SshTransport::authenticate(const SshParams& p, std::string& err, std::string* methodsOut) {
     AuthSpec a;
     a.user = p.user;
     a.password = p.password;
@@ -667,7 +672,7 @@ bool SshTransport::authenticate(const SshParams& p, std::string& err) {
     a.keypub = p.keypub;
     a.passphrase = p.passphrase;
     a.useAgent = p.useAgent;
-    return AuthenticateSession(sess, a, err);
+    return AuthenticateSession(sess, a, err, methodsOut);
 }
 
 void SshTransport::JumpRelay::run() {
@@ -818,19 +823,28 @@ bool SshTransport::connectJump(const SshParams& p, HWND notify, int& localPort, 
     ja.keypub = p.jumpKeypub;
     ja.passphrase = p.jumpPassphrase;
     ja.useAgent = p.jumpUseAgent;
-    if (!ja.useAgent && ja.keyfile.empty() && ja.password.empty()) {
-        std::wstring prompt = Utf8ToWide(p.jumpUser + "@" + p.jumpHost) + Tr(L" 的密码：", L"'s password: ");
-        std::wstring value;
-        if (!AskPasswordInTerminal(notify, p.sessionId, 1, prompt, value)) {
-            err = "Password input cancelled";
-            libssh2_session_free(jsess);
-            closesocket(js);
-            return false;
-        }
-        ja.password = WideToUtf8(value);
-    }
     std::string aerr;
-    if (!AuthenticateSession(jsess, ja, aerr)) {
+    std::string jmethods;
+    bool jok = AuthenticateSession(jsess, ja, aerr, &jmethods);
+    bool jumpPasswordOffered = jmethods.find("password") != std::string::npos ||
+                               jmethods.find("keyboard-interactive") != std::string::npos;
+    if (!jok && jumpPasswordOffered) {
+        for (int attempt = 0; attempt < 2 && !jok; ++attempt) {
+            std::wstring prompt = Utf8ToWide(p.jumpUser + "@" + p.jumpHost) +
+                                  (attempt == 0 ? Tr(L" 的密码：", L"'s password: ")
+                                                : Tr(L" 认证失败，请重新输入密码：", L"Authentication failed, password: "));
+            std::wstring value;
+            if (!AskPasswordInTerminal(notify, p.sessionId, 1, prompt, value)) {
+                aerr = "Password input cancelled";
+                break;
+            }
+            ja.password = WideToUtf8(value);
+            if (AuthenticateSession(jsess, ja, aerr, &jmethods)) jok = true;
+            else if (jmethods.find("password") == std::string::npos &&
+                     jmethods.find("keyboard-interactive") == std::string::npos) break;
+        }
+    }
+    if (!jok) {
         err = "Jump host authentication failed: " + aerr;
         libssh2_session_free(jsess);
         closesocket(js);
@@ -928,29 +942,28 @@ bool SshTransport::connect(const SshParams& p, HWND notify, std::string& err) {
         return false;
     }
     SshParams eff = p;
-    if (!eff.useAgent && eff.keyfile.empty() && eff.password.empty()) {
-        std::wstring prompt = Utf8ToWide(eff.user + "@" + eff.host) + Tr(L" 的密码：", L"'s password: ");
-        std::wstring value;
-        if (!AskPasswordInTerminal(notify, eff.sessionId, 0, prompt, value)) {
-            err = "Password input cancelled";
-            disconnect();
-            return false;
-        }
-        eff.password = WideToUtf8(value);
-    }
-    if (!authenticate(eff, err)) {
-        bool retried = false;
-        if (!eff.useAgent && eff.keyfile.empty()) {
-            for (int attempt = 0; attempt < 2; ++attempt) {
+    std::string methods;
+    if (!authenticate(eff, err, &methods)) {
+        bool passwordOffered = methods.find("password") != std::string::npos ||
+                               methods.find("keyboard-interactive") != std::string::npos;
+        bool ok = false;
+        if (passwordOffered) {
+            for (int attempt = 0; attempt < 2 && !ok; ++attempt) {
                 std::wstring prompt = Utf8ToWide(eff.user + "@" + eff.host) +
-                                      Tr(L" 认证失败，请重新输入密码：", L"Authentication failed, password: ");
+                                      (attempt == 0 ? Tr(L" 的密码：", L"'s password: ")
+                                                    : Tr(L" 认证失败，请重新输入密码：", L"Authentication failed, password: "));
                 std::wstring value;
-                if (!AskPasswordInTerminal(notify, eff.sessionId, 0, prompt, value)) break;
+                if (!AskPasswordInTerminal(notify, eff.sessionId, 0, prompt, value)) {
+                    err = "Password input cancelled";
+                    break;
+                }
                 eff.password = WideToUtf8(value);
-                if (authenticate(eff, err)) { retried = true; break; }
+                if (authenticate(eff, err, &methods)) ok = true;
+                else if (methods.find("password") == std::string::npos &&
+                         methods.find("keyboard-interactive") == std::string::npos) break;
             }
         }
-        if (!retried) {
+        if (!ok) {
             disconnect();
             return false;
         }

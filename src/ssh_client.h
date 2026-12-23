@@ -74,7 +74,7 @@ private:
     JumpRelay* jumpRelay_ = nullptr;
 
     bool verifyHostKey(const SshParams& p, HWND notify, std::string& err);
-    bool authenticate(const SshParams& p, std::string& err);
+    bool authenticate(const SshParams& p, std::string& err, std::string* methodsOut = nullptr);
     bool connectJump(const SshParams& p, HWND notify, int& localPort, std::string& err);
     std::string lastError() const;
 };
