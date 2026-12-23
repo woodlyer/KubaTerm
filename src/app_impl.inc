@@ -507,11 +507,9 @@ void App::Impl::OnSftpResult(SftpResult* r) {
                     }
                     editWatches_.push_back(w);
                     SetTimer(hwnd_, 3, 1500, nullptr);
-                    if (s->term) {
-                        s->term->appendSystem(
-                            std::wstring(Tr(L"已打开文件进行编辑，保存后会自动上传：", L"Editing file; saved changes will be uploaded automatically: ")) +
-                            Utf8ToWide(pe.remote));
-                    }
+                    s->sf.status = std::wstring(Tr(L"正在编辑 ", L"Editing ")) +
+                                   Utf8ToWide(RemoteBaseName(pe.remote)) +
+                                   Tr(L"（保存后自动上传）", L" (auto upload on save)");
                 } else {
                     pendingEdits_.erase(pit);
                 }
@@ -687,10 +685,7 @@ void App::Impl::ExecuteMenuCommand(int id) {
             if (ShowSettingsDialog(hwnd_, config)) {
                 SetUiLanguage(config.language);
                 RebuildMenu();
-                if (sftpPanel_) {
-                    sftpPanel_->refreshLocalization();
-                    sftpPanel_->setLocalPaneVisible(config.sftpShowLocal);
-                }
+                if (sftpPanel_) sftpPanel_->refreshLocalization();
                 UpdateAllTerminals();
                 UpdateSftpPanelForActive();
                 RefreshSidebar();

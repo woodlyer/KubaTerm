@@ -1338,7 +1338,7 @@ LRESULT Terminal::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 if (GetCapture() == hwnd) ReleaseCapture();
                 return 0;
             }
-            if (rightClickPaste_) {
+            if (rightClickPaste_ && !(GetKeyState(VK_SHIFT) & 0x8000)) {
                 pasteFromClipboard();
             } else {
                 POINT pt{x, y};

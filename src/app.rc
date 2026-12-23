@@ -152,7 +152,6 @@ BEGIN
     EDITTEXT IDC_SET_LOGFOLDER, 78, 166, 174, 14, ES_AUTOHSCROLL
     PUSHBUTTON "Browse...", IDC_SET_BROWSE_LOG, 254, 166, 40, 14
     AUTOCHECKBOX "Show SFTP panel automatically after connect", IDC_SET_AUTOSFTP, 12, 190, 278, 12
-    AUTOCHECKBOX "Show local file pane in SFTP browser", IDC_SET_LOCALPANE, 12, 208, 278, 12
     AUTOCHECKBOX "Copy selection on mouse release", IDC_SET_COPYONSELECT, 12, 226, 278, 12
     AUTOCHECKBOX "Right click pastes clipboard", IDC_SET_RIGHTCLICK, 12, 244, 278, 12
     AUTOCHECKBOX "Confirm before closing connected sessions", IDC_SET_CONFIRMCLOSE, 12, 262, 278, 12

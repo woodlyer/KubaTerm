@@ -492,7 +492,6 @@ static INT_PTR CALLBACK SettingsDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARA
             CheckDlgButton(dlg, IDC_SET_AUTOLOG, ctx->cfg->autoLogSessions ? BST_CHECKED : BST_UNCHECKED);
             DlgSetText(dlg, IDC_SET_LOGFOLDER, ctx->cfg->logFolder);
             CheckDlgButton(dlg, IDC_SET_AUTOSFTP, ctx->cfg->autoSftp ? BST_CHECKED : BST_UNCHECKED);
-            CheckDlgButton(dlg, IDC_SET_LOCALPANE, ctx->cfg->sftpShowLocal ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(dlg, IDC_SET_COPYONSELECT, ctx->cfg->copyOnSelect ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(dlg, IDC_SET_RIGHTCLICK, ctx->cfg->rightClickPaste ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(dlg, IDC_SET_CONFIRMCLOSE, ctx->cfg->confirmClose ? BST_CHECKED : BST_UNCHECKED);
@@ -529,7 +528,6 @@ static INT_PTR CALLBACK SettingsDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARA
                 ctx->cfg->autoLogSessions = IsDlgButtonChecked(dlg, IDC_SET_AUTOLOG) == BST_CHECKED;
                 ctx->cfg->logFolder = TrimW(DlgGetText(dlg, IDC_SET_LOGFOLDER));
                 ctx->cfg->autoSftp = IsDlgButtonChecked(dlg, IDC_SET_AUTOSFTP) == BST_CHECKED;
-                ctx->cfg->sftpShowLocal = IsDlgButtonChecked(dlg, IDC_SET_LOCALPANE) == BST_CHECKED;
                 ctx->cfg->copyOnSelect = IsDlgButtonChecked(dlg, IDC_SET_COPYONSELECT) == BST_CHECKED;
                 ctx->cfg->rightClickPaste = IsDlgButtonChecked(dlg, IDC_SET_RIGHTCLICK) == BST_CHECKED;
                 ctx->cfg->confirmClose = IsDlgButtonChecked(dlg, IDC_SET_CONFIRMCLOSE) == BST_CHECKED;

@@ -135,7 +135,7 @@ void AppConfig::load() {
             else if (key == "Language") language = atoi(val.c_str());
             else if (key == "AutoLogSessions") autoLogSessions = atoi(val.c_str()) != 0;
             else if (key == "LogFolder") logFolder = DecodeVal(val);
-            else if (key == "SftpShowLocal") sftpShowLocal = atoi(val.c_str()) != 0;
+            else if (key == "ConfigVersion") configVersion = atoi(val.c_str());
         } else if (section == "KnownHosts") {
             size_t dot = key.find('.');
             if (dot != std::string::npos) {
@@ -175,6 +175,11 @@ void AppConfig::load() {
     if (defaultBackspace != 0 && defaultBackspace != 1) defaultBackspace = 0;
     if (language != 0 && language != 1) language = 1;
     if (themeName.empty()) themeName = L"Kuba Dark";
+    if (configVersion < 2) {
+        copyOnSelect = true;
+        rightClickPaste = true;
+        configVersion = 2;
+    }
 
     sessions.clear();
     for (auto& kvp : tempSessions) {
@@ -238,7 +243,7 @@ void AppConfig::save() {
     addLine(L"Language=" + std::to_wstring(language));
     addLine(L"AutoLogSessions=" + std::wstring(autoLogSessions ? L"1" : L"0"));
     addLine(L"LogFolder=" + Utf8ToWide(EncodeVal(logFolder)));
-    addLine(L"SftpShowLocal=" + std::wstring(sftpShowLocal ? L"1" : L"0"));
+    addLine(L"ConfigVersion=" + std::to_wstring(configVersion));
 
     addLine(L"");
     addLine(L"[KnownHosts]");

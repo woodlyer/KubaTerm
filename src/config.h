@@ -38,15 +38,15 @@ struct AppConfig {
     int scrollback = 2000;
     int defaultBackspace = 0;
     bool autoSftp = true;
-    bool copyOnSelect = false;
+    bool copyOnSelect = true;
     bool confirmClose = true;
-    bool rightClickPaste = false;
+    bool rightClickPaste = true;
     int sftpWidth = 260;
     std::wstring themeName = L"Kuba Dark";
     int language = 1; // 1 = Chinese, 0 = English
     bool autoLogSessions = false;
     std::wstring logFolder;
-    bool sftpShowLocal = true;
+    int configVersion = 0;
 
     std::map<std::wstring, std::wstring> knownHosts; // "host:port" -> fingerprint hex
     std::vector<SessionConfig> sessions;

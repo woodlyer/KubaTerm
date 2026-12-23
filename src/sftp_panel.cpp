@@ -57,7 +57,7 @@ struct SftpPanel::Impl {
     std::vector<std::string> history_;
     int historyIdx_ = -1;
     bool navigatingHistory_ = false;
-    bool showLocal_ = true;
+    bool showLocal_ = false;
     std::wstring localPath_;
     std::vector<LocalFileEntry> localEntries_;
     std::vector<SftpTransferView> transfers_;
@@ -173,8 +173,8 @@ void SftpPanel::setTransfers(const std::vector<SftpTransferView>& items) {
     impl_->transfers_ = items;
     impl_->refreshQueueList();
 }
-void SftpPanel::setLocalPaneVisible(bool visible) {
-    impl_->showLocal_ = visible;
+void SftpPanel::setLocalPaneVisible(bool) {
+    impl_->showLocal_ = false;
     impl_->updateVisibility();
     impl_->layout();
 }
@@ -489,11 +489,6 @@ LRESULT SftpPanel::Impl::handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             updateControls();
             layout();
             updateVisibility();
-            {
-                wchar_t prof[MAX_PATH];
-                DWORD pn = GetEnvironmentVariableW(L"USERPROFILE", prof, MAX_PATH);
-                loadLocalDir(pn > 0 ? std::wstring(prof) : ExeDir());
-            }
             return 0;
         }
         case WM_SIZE:

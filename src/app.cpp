@@ -372,7 +372,6 @@ void App::Impl::createChildren() {
 
     sftpPanel_ = std::make_unique<SftpPanel>();
     sftpPanel_->create(hwnd_, hwnd_);
-    sftpPanel_->setLocalPaneVisible(config.sftpShowLocal);
     sftpPanel_->refreshLocalization();
     SetupSftpCallbacks();
     if (sftpPanel_->hwnd()) ShowWindow(sftpPanel_->hwnd(), SW_HIDE);
@@ -467,7 +466,8 @@ void App::Impl::Layout() {
 
     int rightX = sideW + gap;
     int rightW = std::max(1, W - rightX);
-    if (tabBar_) MoveWindow(tabBar_, rightX, 0, rightW, tabH, TRUE);
+    int tabX = showSidebar ? sideW : 0;
+    if (tabBar_) MoveWindow(tabBar_, tabX, 0, std::max(1, W - tabX), tabH, TRUE);
 
     for (int i = 0; i < (int)sessions_.size(); ++i) {
         Session* s = sessions_[(size_t)i].get();
@@ -526,7 +526,7 @@ void App::Impl::UpdateTabBar() {
 void App::Impl::ComputeTabRects(HDC dc, std::vector<RECT>& tabs, std::vector<RECT>& closes, RECT& plus) {
     tabs.clear();
     closes.clear();
-    int x = 4;
+    int x = 0;
     HGDIOBJ old = SelectObject(dc, tabFont_ ? tabFont_ : uiFont_);
     for (int i = 0; i < (int)sessions_.size(); ++i) {
         Session* s = sessions_[(size_t)i].get();
@@ -535,14 +535,14 @@ void App::Impl::ComputeTabRects(HDC dc, std::vector<RECT>& tabs, std::vector<REC
         SIZE sz{};
         GetTextExtentPoint32W(dc, title.c_str(), (int)title.size(), &sz);
         int w = std::min(230, std::max(120, (int)sz.cx + 48));
-        RECT r{x, 3, x + w, kTopBarHeight};
-        RECT cr{r.right - 20, r.top + 6, r.right - 5, r.bottom - 5};
+        RECT r{x, 0, x + w, kTopBarHeight};
+        RECT cr{r.right - 20, 7, r.right - 5, 24};
         tabs.push_back(r);
         closes.push_back(cr);
         x += w + 2;
     }
     SelectObject(dc, old);
-    plus = {x + 4, 5, x + 30, kTopBarHeight - 3};
+    plus = {x + 4, 4, x + 28, kTopBarHeight - 4};
 }
 
 void App::Impl::PaintTabs(HDC dc, const RECT& rc) {
@@ -568,14 +568,22 @@ void App::Impl::PaintTabs(HDC dc, const RECT& rc) {
         bool active = (i == activeIdx_);
         const RECT& r = tabs[(size_t)i];
 
-        HPEN pen = CreatePen(PS_SOLID, 1, active ? RGB(32, 32, 32) : RGB(196, 196, 196));
         HBRUSH tb = CreateSolidBrush(active ? RGB(43, 43, 43) : RGB(228, 228, 228));
-        HGDIOBJ oldPen = SelectObject(dc, pen);
-        HGDIOBJ oldBr = SelectObject(dc, tb);
-        RoundRect(dc, r.left, r.top, r.right, r.bottom + 3, 6, 6);
-        SelectObject(dc, oldBr);
-        SelectObject(dc, oldPen);
+        FillRect(dc, &r, tb);
         DeleteObject(tb);
+        HPEN pen = CreatePen(PS_SOLID, 1, active ? RGB(32, 32, 32) : RGB(196, 196, 196));
+        HGDIOBJ oldPen = SelectObject(dc, pen);
+        MoveToEx(dc, r.left, r.top, nullptr);
+        LineTo(dc, r.right, r.top);
+        MoveToEx(dc, r.left, r.top, nullptr);
+        LineTo(dc, r.left, r.bottom);
+        MoveToEx(dc, r.right - 1, r.top, nullptr);
+        LineTo(dc, r.right - 1, r.bottom);
+        if (!active) {
+            MoveToEx(dc, r.left, r.bottom - 1, nullptr);
+            LineTo(dc, r.right, r.bottom - 1);
+        }
+        SelectObject(dc, oldPen);
         DeleteObject(pen);
 
         // Connection status dot
@@ -586,8 +594,8 @@ void App::Impl::PaintTabs(HDC dc, const RECT& rc) {
         HBRUSH db = CreateSolidBrush(dot);
         HPEN dp = CreatePen(PS_SOLID, 1, dot);
         oldPen = SelectObject(dc, dp);
-        oldBr = SelectObject(dc, db);
-        Ellipse(dc, r.left + 9, r.top + 9, r.left + 16, r.top + 16);
+        HGDIOBJ oldBr = SelectObject(dc, db);
+        Ellipse(dc, r.left + 9, r.top + 11, r.left + 16, r.top + 18);
         SelectObject(dc, oldBr);
         SelectObject(dc, oldPen);
         DeleteObject(db);
