@@ -524,6 +524,23 @@ LRESULT CALLBACK SftpPanel::Impl::PathEditSubclass(HWND hwnd, UINT msg, WPARAM w
     return DefSubclassProc(hwnd, msg, wParam, lParam);
 }
 
+static void RemoveLocalDragPath(const std::wstring& path) {
+    DWORD attr = GetFileAttributesW(path.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES) return;
+    if (attr & FILE_ATTRIBUTE_DIRECTORY) {
+        std::wstring from = path;
+        from.push_back(L'\0');
+        from.push_back(L'\0');
+        SHFILEOPSTRUCTW op{};
+        op.wFunc = FO_DELETE;
+        op.pFrom = from.c_str();
+        op.fFlags = FOF_NO_UI | FOF_NOCONFIRMATION | FOF_SILENT;
+        SHFileOperationW(&op);
+    } else {
+        DeleteFileW(path.c_str());
+    }
+}
+
 LRESULT CALLBACK SftpPanel::Impl::ListViewSubclass(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR ref) {
     auto* self = (Impl*)ref;
     if (self) {
@@ -563,8 +580,11 @@ LRESULT CALLBACK SftpPanel::Impl::ListViewSubclass(HWND hwnd, UINT msg, WPARAM w
                             SftpDropData* data = new SftpDropData(locals);
                             DWORD effect = DROPEFFECT_NONE;
                             DoDragDrop(static_cast<IDataObject*>(data), static_cast<IDropSource*>(data),
-                                       DROPEFFECT_COPY, &effect);
+                                       DROPEFFECT_MOVE | DROPEFFECT_COPY, &effect);
                             data->Release();
+                            // Temporary downloads exist only for the drag; after the drop
+                            // (move to desktop/Explorer or copy) clean them up.
+                            for (const auto& p : locals) RemoveLocalDragPath(p);
                         }
                     }
                     self->dragActive_ = false;
