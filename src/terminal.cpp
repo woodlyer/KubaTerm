@@ -6,6 +6,7 @@
 #include <imm.h>
 #include <d2d1.h>
 #include <dwrite.h>
+#include <dwrite_1.h>
 #include <cstring>
 #include <cstdlib>
 #include <chrono>
@@ -105,6 +106,14 @@ static uint16_t CurrentMods() {
     if (GetKeyState(VK_MENU) & 0x8000) m |= gvt::ModAlt;
     return m;
 }
+
+struct HlColStyle {
+    uint32_t fg = 0;
+    uint32_t bg = 0;
+    bool hasFg = false;
+    bool hasBg = false;
+    bool underline = false;
+};
 
 struct Terminal::Impl {
     HWND hwnd_ = nullptr;
@@ -230,6 +239,7 @@ struct Terminal::Impl {
         bool underline = false;
     };
     std::vector<CompiledHighlight> highlights_;
+    std::unordered_map<std::wstring, std::vector<HlColStyle>> hlCache_;
 
     Impl();
     ~Impl();
@@ -363,6 +373,7 @@ void Terminal::applyConfig(const AppConfig& cfg) {
     impl_->confirmMultiLinePaste_ = cfg.confirmMultiLinePaste;
     impl_->logMaxMB_ = std::max(1, cfg.logMaxMB);
     impl_->highlights_.clear();
+    impl_->hlCache_.clear();
     if (cfg.highlightEnabled) {
         std::vector<HighlightRule> effective = HighlightSyntaxRules(cfg.highlightSyntax);
         effective.insert(effective.end(), cfg.highlightRules.begin(), cfg.highlightRules.end());
@@ -669,10 +680,7 @@ void Terminal::Impl::feed(const std::string& data) {
     sniffOsc(data);
     vt_->terminal_vt_write(term_, reinterpret_cast<const uint8_t*>(data.data()), data.size());
     scrollbarDirty_ = true;
-    if (hwnd_ && !renderTimerActive_) {
-        renderTimerActive_ = true;
-        SetTimer(hwnd_, 2, 16, nullptr);
-    }
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 void Terminal::Impl::recalcSize() {

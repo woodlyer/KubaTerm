@@ -77,7 +77,7 @@ bool Terminal::Impl::ensureRenderTarget() {
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE),
         96.0f, 96.0f);
     D2D1_HWND_RENDER_TARGET_PROPERTIES hwndProps = D2D1::HwndRenderTargetProperties(
-        hwnd_, D2D1::SizeU(w, h), D2D1_PRESENT_OPTIONS_NONE);
+        hwnd_, D2D1::SizeU(w, h), D2D1_PRESENT_OPTIONS_IMMEDIATELY);
 
     HRESULT hr = factory->CreateHwndRenderTarget(rtProps, hwndProps, &rt_);
     if (FAILED(hr) || !rt_) return false;
@@ -353,7 +353,7 @@ void Terminal::Impl::paint(const RECT& rc) {
             ++c;
         }
 
-        // 0) Custom output highlight rules (foreground/background/underline)
+        // 0) Custom output highlight rules (cached per row text; only re-run regex when row text changes)
         if (!highlights_.empty() && c > 0) {
             std::wstring rowText((size_t)c, L' ');
             for (int i = 0; i < c; ++i) {
@@ -362,29 +362,44 @@ void Terminal::Impl::paint(const RECT& rc) {
                     rowText[(size_t)i] = (wchar_t)dc.firstCp;
                 }
             }
-            for (const auto& rule : highlights_) {
-                std::wsregex_iterator itm(rowText.begin(), rowText.end(), rule.re);
-                std::wsregex_iterator end;
-                for (; itm != end; ++itm) {
-                    size_t pos = (size_t)itm->position();
-                    size_t len = (size_t)itm->length();
-                    if (itm->size() > 1 && (*itm)[1].matched) {
-                        pos = (size_t)(*itm).position(1);
-                        len = (size_t)(*itm).length(1);
-                    }
-                    if (len == 0) continue;
-                    size_t last = std::min<size_t>((size_t)c, pos + len);
-                    for (size_t i = pos; i < last; ++i) {
-                        DrawCell& dc = lineBuf_[i];
-                        bool isCursor = showCursor && r == cursor.viewport_y &&
-                                        (int)i == cursor.viewport_x && cursor.visual_style == 0;
-                        if (isCursor) continue;
-                        dc.fg = rule.fg;
-                        bool isSel = (i < rowSel.size() && rowSel[i] != 0);
-                        if (rule.hasBg && !isSel) dc.bg = rule.bg;
-                        if (rule.underline) dc.flags |= (1u << gvt::StyleUnderlineShift);
+            auto cacheIt = hlCache_.find(rowText);
+            if (cacheIt == hlCache_.end()) {
+                std::vector<HlColStyle> styles((size_t)c);
+                for (const auto& rule : highlights_) {
+                    std::wsregex_iterator itm(rowText.begin(), rowText.end(), rule.re);
+                    std::wsregex_iterator end;
+                    for (; itm != end; ++itm) {
+                        size_t pos = (size_t)itm->position();
+                        size_t len = (size_t)itm->length();
+                        if (itm->size() > 1 && (*itm)[1].matched) {
+                            pos = (size_t)(*itm).position(1);
+                            len = (size_t)(*itm).length(1);
+                        }
+                        if (len == 0) continue;
+                        size_t last = std::min<size_t>((size_t)c, pos + len);
+                        for (size_t i = pos; i < last; ++i) {
+                            HlColStyle& hs = styles[i];
+                            hs.fg = rule.fg; hs.hasFg = true;
+                            if (rule.hasBg) { hs.bg = rule.bg; hs.hasBg = true; }
+                            if (rule.underline) hs.underline = true;
+                        }
                     }
                 }
+                if (hlCache_.size() > 512) hlCache_.clear();
+                cacheIt = hlCache_.emplace(rowText, std::move(styles)).first;
+            }
+            const auto& styles = cacheIt->second;
+            for (int i = 0; i < c && i < (int)styles.size(); ++i) {
+                const HlColStyle& hs = styles[(size_t)i];
+                if (!hs.hasFg && !hs.hasBg && !hs.underline) continue;
+                DrawCell& dc = lineBuf_[(size_t)i];
+                bool isCursor = showCursor && r == cursor.viewport_y &&
+                                i == cursor.viewport_x && cursor.visual_style == 0;
+                if (isCursor) continue;
+                if (hs.hasFg) dc.fg = hs.fg;
+                bool isSel = (i < (int)rowSel.size() && rowSel[(size_t)i] != 0);
+                if (hs.hasBg && !isSel) dc.bg = hs.bg;
+                if (hs.underline) dc.flags |= (1u << gvt::StyleUnderlineShift);
             }
         }
 
@@ -403,8 +418,7 @@ void Terminal::Impl::paint(const RECT& rc) {
             col = col2;
         }
 
-        // 2) Draw each cell at its exact fixed grid position so selection/reverse/color
-        //    changes never alter run splitting and glyph advances (no width jitter).
+        // 2) Batched narrow text runs using fixed grid advances, plus single-cell wide/emoji glyphs
         col = 0;
         uint32_t lastBrushColor = 0xFFFFFFFFu;
         while (col < c) {
@@ -416,19 +430,53 @@ void Terminal::Impl::paint(const RECT& rc) {
             }
             bool narrow = (dc.width == 1 && dc.textLen == 1 && dc.firstCp < 0x2E80 && !IsCjkCodepoint(dc.firstCp));
             if (narrow) {
-                IDWriteTextFormat* fmt = (dc.flags & gvt::StyleFlagBold) ? fmtBold_
-                                       : (dc.flags & gvt::StyleFlagItalic) ? fmtItalic_
-                                                                           : fmtNormal_;
-                IDWriteTextLayout* layout = getGlyphLayout(dc.text[0], fmt);
-                if (layout) {
-                    if (dc.fg != lastBrushColor) {
-                        brush_->SetColor(ColorFromU32(dc.fg));
-                        lastBrushColor = dc.fg;
+                uint32_t runFg = dc.fg;
+                uint16_t runStyle = dc.flags & (gvt::StyleFlagBold | gvt::StyleFlagItalic);
+                int startCol = col;
+                runText.clear();
+                while (col < c) {
+                    const DrawCell& cur = lineBuf_[(size_t)col];
+                    if (cur.flags & gvt::StyleFlagInvisible) break;
+                    if (cur.textLen == 0 || (cur.textLen == 1 && cur.firstCp == ' ')) {
+                        runText.push_back(L' ');
+                        ++col;
+                        continue;
                     }
-                    float x0 = (float)(padX_ + col * cellW_);
-                    rt_->DrawTextLayout(D2D1::Point2F(x0, y), layout, brush_, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                    bool ok = (cur.width == 1 && cur.textLen == 1 &&
+                               cur.firstCp < 0x2E80 && !IsCjkCodepoint(cur.firstCp) &&
+                               cur.fg == runFg &&
+                               (cur.flags & (gvt::StyleFlagBold | gvt::StyleFlagItalic)) == runStyle);
+                    if (!ok) break;
+                    runText.push_back(cur.text[0]);
+                    ++col;
                 }
-                ++col;
+                while (!runText.empty() && runText.back() == L' ') runText.pop_back();
+                if (!runText.empty()) {
+                    IDWriteTextFormat* fmt = (runStyle & gvt::StyleFlagBold) ? fmtBold_
+                                           : (runStyle & gvt::StyleFlagItalic) ? fmtItalic_
+                                                                               : fmtNormal_;
+                    IDWriteFactory* dw = GetDWriteFactory();
+                    if (fmt && dw) {
+                        IDWriteTextLayout* layout = nullptr;
+                        float layoutW = (float)((int)runText.size() * cellW_ + 4);
+                        if (SUCCEEDED(dw->CreateTextLayout(runText.c_str(), (UINT32)runText.size(), fmt,
+                                                          layoutW, (float)std::max(8, cellH_), &layout)) && layout) {
+                            IDWriteTextLayout1* layout1 = nullptr;
+                            if (SUCCEEDED(layout->QueryInterface(__uuidof(IDWriteTextLayout1), (void**)&layout1)) && layout1) {
+                                DWRITE_TEXT_RANGE range{0, (UINT32)runText.size()};
+                                layout1->SetCharacterSpacing(0.0f, 0.0f, (float)cellW_, range);
+                            }
+                            if (runFg != lastBrushColor) {
+                                brush_->SetColor(ColorFromU32(runFg));
+                                lastBrushColor = runFg;
+                            }
+                            float x0 = (float)(padX_ + startCol * cellW_);
+                            rt_->DrawTextLayout(D2D1::Point2F(x0, y), layout, brush_, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                            if (layout1) layout1->Release();
+                            layout->Release();
+                        }
+                    }
+                }
                 continue;
             }
             bool useCjk = (dc.width == 2 || IsCjkCodepoint(dc.firstCp));

@@ -34,7 +34,8 @@ KubaTerm 是一个轻量级 Windows 原生桌面 SSH 终端与 SFTP 客户端，
   - 会话停止提示：连接关闭后在终端内显示提示，按 `R` 重新连接、按 `Enter` 关闭标签页。
   - 内置多套配色主题：Kuba Dark、One Dark、Dracula、Nord、Solarized Dark/Light、Matrix、Light，可在设置中心切换。
   - 完整 xterm/SGR 鼠标上报与焦点事件（按住 Shift 可临时切回本地选择）。
-  - 终端字符严格按网格单元逐格定位绘制（缓存 DirectWrite 字形布局），颜色/SGR/选区变化不再导致文本宽度跳动或位置偏移。
+  - 终端字符严格按固定网格步进绘制（批量行使用固定字符间距，颜色/SGR/选区变化不再导致文本宽度跳动或位置偏移）。
+  - 低延迟渲染：输出到达立即重绘（无 16ms 定时器等待）、D2D 立即呈现、输出高亮结果按行缓存、DirectWrite 字形布局缓存。
   - Per-Monitor DPI 高分屏自适应；字体名/字号可配置（默认 `Consolas` + `SimHei` 中文回退）。
 - **SSH 协议（`libssh2`）**：
   - 密码、keyboard-interactive、公钥认证、ssh-agent 认证（Pageant / OpenSSH ssh-agent）；未保存密码时在终端内以掩码方式输入（支持重试和取消）；认证成功后询问是否保存密码（跳板机密码同样询问），确认后更新/保存对应会话（DPAPI 或主密码加密）。
@@ -138,7 +139,7 @@ cd /d D:\tmp\KubaTerm
 build.bat
 ```
 
-版本号保存在根目录 `VERSION` 文件（格式 `主.次.修订`）。每次运行 `build.bat` 会自动把修订号加一，并将版本写入标题栏、关于窗口和 exe 属性（产品名称 `KubaTerm`、产品版本、版权 `KubaTerm.com`）。当前版本：`1.0.26`。
+版本号保存在根目录 `VERSION` 文件（格式 `主.次.修订`）。每次运行 `build.bat` 会自动把修订号加一，并将版本写入标题栏、关于窗口和 exe 属性（产品名称 `KubaTerm`、产品版本、版权 `KubaTerm.com`）。当前版本：`1.0.28`。
 
 或直接使用 CMake：
 
