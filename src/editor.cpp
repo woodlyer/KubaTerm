@@ -1400,6 +1400,9 @@ static LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
 
             HMENU fm2 = CreatePopupMenu();
             AppendMenuW(fm2, MF_STRING, IDM_ED_EOL, Tr(L"使用 CRLF 换行（关闭则 LF）", L"Use CRLF line endings (off = LF)"));
+            AppendMenuW(fm2, MF_SEPARATOR, 0, nullptr);
+            AppendMenuW(fm2, MF_STRING, IDM_ED_TRIM, Tr(L"删除行尾空白", L"Trim Trailing Whitespace"));
+            AppendMenuW(fm2, MF_STRING, IDM_ED_TABS, Tr(L"制表符转空格（4 空格）", L"Tabs to Spaces (4)"));
             ctx->formatMenu = fm2;
             AppendMenuW(bar, MF_POPUP, (UINT_PTR)fm2, Tr(L"格式(&O)", L"F&ormat"));
 
@@ -1416,10 +1419,6 @@ static LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             ctx->syntaxMenu = syn;
             AppendMenuW(bar, MF_POPUP, (UINT_PTR)syn, Tr(L"语法(&L)", L"Syntax"));
 
-            HMENU tools = CreatePopupMenu();
-            AppendMenuW(tools, MF_STRING, IDM_ED_TRIM, Tr(L"删除行尾空白", L"Trim Trailing Whitespace"));
-            AppendMenuW(tools, MF_STRING, IDM_ED_TABS, Tr(L"制表符转空格（4 空格）", L"Tabs to Spaces (4)"));
-            AppendMenuW(bar, MF_POPUP, (UINT_PTR)tools, Tr(L"特殊工具(&T)", L"Special &Tools"));
             ctx->menu = bar;
             SetMenu(hwnd, bar);
             UpdateMenuChecks(ctx);
