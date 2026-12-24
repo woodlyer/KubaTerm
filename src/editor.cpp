@@ -1165,7 +1165,7 @@ static void LayoutEditor(EditorCtx* ctx) {
     GetClientRect(ctx->hwnd, &rc);
     int W = rc.right - rc.left;
     int H = rc.bottom - rc.top;
-    const int barH = 38;
+    const int barH = 24;
     int editH = std::max(20, H - kToolbarHeight - barH);
     if (ctx->edit) MoveWindow(ctx->edit, 0, kToolbarHeight, W, editH, TRUE);
     UpdateMarginWidth(ctx);
@@ -1180,12 +1180,17 @@ static void LayoutEditor(EditorCtx* ctx) {
         int comboX = std::max(bx + 4, W - comboW - 10);
         MoveWindow(ctx->syntaxCombo, comboX, 5, comboW, 220, TRUE);
     }
-    if (ctx->status) MoveWindow(ctx->status, 10, H - barH, std::max(80, W - 420), barH, TRUE);
-    int findW = 180;
-    int findX = std::max(10, W - 160 - findW - 10);
-    if (ctx->findEdit) MoveWindow(ctx->findEdit, findX, H - barH + 7, findW, 24, TRUE);
-    if (ctx->saveBtn) MoveWindow(ctx->saveBtn, W - 168, H - barH + 6, 76, 26, TRUE);
-    if (ctx->closeBtn) MoveWindow(ctx->closeBtn, W - 86, H - barH + 6, 76, 26, TRUE);
+    bool findVis = ctx->findEdit && IsWindowVisible(ctx->findEdit);
+    int statusLeft = 8;
+    if (findVis) {
+        MoveWindow(ctx->findEdit, 8, H - barH + 2, 200, 20, TRUE);
+        statusLeft = 216;
+    } else if (ctx->findEdit) {
+        MoveWindow(ctx->findEdit, 8, H - barH + 2, 200, 20, TRUE);
+    }
+    if (ctx->status) {
+        MoveWindow(ctx->status, statusLeft, H - barH + 1, std::max(50, W - statusLeft - 8), barH - 2, TRUE);
+    }
 }
 
 static bool SaveEditor(EditorCtx* ctx, bool closeAfter) {
@@ -1479,17 +1484,9 @@ static LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 SendMessageW(ctx->findEdit, EM_SETCUEBANNER, TRUE, (LPARAM)Tr(L"查找内容...", L"Find..."));
                 SetWindowSubclass(ctx->findEdit, EditorFindSubclass, 2, (DWORD_PTR)ctx);
             }
-            ctx->status = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
+            ctx->status = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_RIGHT | SS_CENTERIMAGE | SS_ENDELLIPSIS,
                                           0, 0, 10, 10, hwnd, (HMENU)(INT_PTR)IDC_ED_STATUS, g_hInst, nullptr);
-            ctx->saveBtn = CreateWindowExW(0, L"BUTTON", Tr(L"保存", L"Save"),
-                                           WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-                                           0, 0, 10, 10, hwnd, (HMENU)(INT_PTR)IDC_ED_SAVE, g_hInst, nullptr);
-            ctx->closeBtn = CreateWindowExW(0, L"BUTTON", Tr(L"关闭", L"Close"),
-                                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-                                            0, 0, 10, 10, hwnd, (HMENU)(INT_PTR)IDC_ED_CLOSE, g_hInst, nullptr);
-            for (HWND c : {ctx->status, ctx->saveBtn, ctx->closeBtn}) {
-                if (c && ctx->uiFont) SendMessageW(c, WM_SETFONT, (WPARAM)ctx->uiFont, TRUE);
-            }
+            if (ctx->status && ctx->uiFont) SendMessageW(ctx->status, WM_SETFONT, (WPARAM)ctx->uiFont, TRUE);
             LayoutEditor(ctx);
 
             std::wstring text;
