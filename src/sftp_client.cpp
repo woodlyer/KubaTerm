@@ -624,6 +624,55 @@ void SftpClient::run() {
         postResult(std::move(r));
     }
 
+    libssh2_keepalive_config(tr.sess, 1, 15);
+    ULONGLONG lastKeepalive = GetTickCount64();
+
+    auto reconnectSftp = [&]() -> bool {
+        if (sftp) { libssh2_sftp_shutdown(sftp); sftp = nullptr; }
+        tr.disconnect();
+        std::string cerr;
+        if (!tr.connect(params_, hwnd_, cerr)) {
+            auto r = std::make_unique<SftpResult>();
+            r->type = SftpResult::Type::State;
+            r->ok = false;
+            r->message = cerr;
+            postResult(std::move(r));
+            return false;
+        }
+        libssh2_session_set_blocking(tr.sess, 1);
+        sftp = libssh2_sftp_init(tr.sess);
+        if (!sftp) {
+            std::string m = "SFTP init failed: " + tr.errorMessage();
+            tr.disconnect();
+            auto r = std::make_unique<SftpResult>();
+            r->type = SftpResult::Type::State;
+            r->ok = false;
+            r->message = m;
+            postResult(std::move(r));
+            return false;
+        }
+        libssh2_keepalive_config(tr.sess, 1, 15);
+        home = "/";
+        char hb[4096];
+        memset(hb, 0, sizeof(hb));
+        libssh2_sftp_realpath(sftp, ".", hb, sizeof(hb) - 1);
+        if (hb[0]) home = hb;
+        auto r = std::make_unique<SftpResult>();
+        r->type = SftpResult::Type::State;
+        r->ok = true;
+        r->path = home;
+        r->message = "SFTP connected";
+        postResult(std::move(r));
+        return true;
+    };
+
+    auto looksLikeConnectionLost = [&](const std::string& msg) -> bool {
+        if (msg.find("(status 0)") != std::string::npos) return true;
+        if (msg.find("Connection") != std::string::npos || msg.find("connection") != std::string::npos ||
+            msg.find("socket") != std::string::npos || msg.find("Socket") != std::string::npos) return true;
+        return false;
+    };
+
     while (running_.load()) {
         Job job;
         bool haveJob = false;
@@ -638,165 +687,193 @@ void SftpClient::run() {
                 haveJob = true;
             }
         }
-        if (!haveJob) continue;
-        bool isTransfer = (job.type == Job::Upload || job.type == Job::Download || job.type == Job::DownloadDir);
-
-        auto r = std::make_unique<SftpResult>();
-        r->type = SftpResult::Type::Operation;
-        r->path = job.remote;
-        r->jobId = job.id;
-        TransferCtx ctx;
-        ctx.hwnd = hwnd_;
-        ctx.conflictMode = job.conflictMode;
-        ctx.applyAll = (job.conflictMode >= 0);
-        if (isTransfer && cancelRequested_.load()) {
-            r->opName = (job.type == Job::Upload) ? "Upload" :
-                        (job.type == Job::Download ? "Download" : "Download folder");
-            r->ok = false;
-            r->message = "Transfer cancelled";
-            cancelRequested_.store(false);
-            postResult(std::move(r));
+        if (!haveJob) {
+            ULONGLONG now = GetTickCount64();
+            if (now - lastKeepalive >= 10000) {
+                int secondsToNext = 0;
+                int krc = libssh2_keepalive_send(tr.sess, &secondsToNext);
+                lastKeepalive = now;
+                if (krc < 0) {
+                    if (!reconnectSftp()) { running_.store(false); break; }
+                    lastKeepalive = GetTickCount64();
+                }
+            }
             continue;
         }
-        if (!isTransfer) cancelRequested_.store(false);
-        if (isTransfer) paused_.store(false);
-        std::string opErr;
-
-        auto onProgress = [&](const SftpResult& p) {
-            auto pr = std::make_unique<SftpResult>(p);
-            pr->type = SftpResult::Type::Progress;
-            pr->sessionId = sid_;
-            postResult(std::move(pr));
-        };
-
-        switch (job.type) {
-            case Job::List: {
-                r->type = SftpResult::Type::List;
-                r->path = job.remote;
-                std::string lerr;
-                if (ListDirectory(sftp, job.remote, r->entries, lerr)) r->ok = true;
-                else { r->ok = false; r->message = lerr; }
-                break;
+        bool isTransfer = (job.type == Job::Upload || job.type == Job::Download || job.type == Job::DownloadDir);
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            bool isTransfer = (job.type == Job::Upload || job.type == Job::Download || job.type == Job::DownloadDir);
+    
+            auto r = std::make_unique<SftpResult>();
+            r->type = SftpResult::Type::Operation;
+            r->path = job.remote;
+            r->jobId = job.id;
+            TransferCtx ctx;
+            ctx.hwnd = hwnd_;
+            ctx.conflictMode = job.conflictMode;
+            ctx.applyAll = (job.conflictMode >= 0);
+            if (isTransfer && cancelRequested_.load()) {
+                r->opName = (job.type == Job::Upload) ? "Upload" :
+                            (job.type == Job::Download ? "Download" : "Download folder");
+                r->ok = false;
+                r->message = "Transfer cancelled";
+                cancelRequested_.store(false);
+                postResult(std::move(r));
+                continue;
             }
-            case Job::Download: {
-                r->opName = "Download";
-                r->message = RemoteBaseName(job.remote);
-                SftpResult prog = *r;
-                if (DoDownload(sftp, job.remote, job.local, prog, onProgress, running_, cancelRequested_, paused_, ctx, opErr)) {
-                    r->ok = true;
-                    r->message = "Downloaded " + RemoteBaseName(job.remote);
-                } else {
-                    r->ok = false;
-                    r->message = opErr;
+            if (!isTransfer) cancelRequested_.store(false);
+            if (isTransfer) paused_.store(false);
+            std::string opErr;
+    
+            auto onProgress = [&](const SftpResult& p) {
+                auto pr = std::make_unique<SftpResult>(p);
+                pr->type = SftpResult::Type::Progress;
+                pr->sessionId = sid_;
+                postResult(std::move(pr));
+            };
+    
+            switch (job.type) {
+                case Job::List: {
+                    r->type = SftpResult::Type::List;
+                    r->path = job.remote;
+                    std::string lerr;
+                    if (ListDirectory(sftp, job.remote, r->entries, lerr)) r->ok = true;
+                    else { r->ok = false; r->message = lerr; }
+                    break;
                 }
-                if (r->ok && ctx.skipped > 0) r->message += " (skipped " + std::to_string(ctx.skipped) + ")";
-                break;
-            }
-            case Job::DownloadDir: {
-                r->opName = "Download folder";
-                r->message = RemoteBaseName(job.remote);
-                SftpResult prog = *r;
-                if (DownloadTree(sftp, job.remote, job.local, prog, onProgress, running_, cancelRequested_, paused_, ctx, opErr, 0)) {
-                    r->ok = true;
-                    r->message = "Downloaded folder " + RemoteBaseName(job.remote);
-                } else {
-                    r->ok = false;
-                    r->message = opErr;
+                case Job::Download: {
+                    r->opName = "Download";
+                    r->message = RemoteBaseName(job.remote);
+                    SftpResult prog = *r;
+                    if (DoDownload(sftp, job.remote, job.local, prog, onProgress, running_, cancelRequested_, paused_, ctx, opErr)) {
+                        r->ok = true;
+                        r->message = "Downloaded " + RemoteBaseName(job.remote);
+                    } else {
+                        r->ok = false;
+                        r->message = opErr;
+                    }
+                    if (r->ok && ctx.skipped > 0) r->message += " (skipped " + std::to_string(ctx.skipped) + ")";
+                    break;
                 }
-                break;
-            }
-            case Job::Upload: {
-                DWORD attr = GetFileAttributesW(job.local.c_str());
-                bool isDir = attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY);
-                r->opName = isDir ? "Upload folder" : "Upload";
-                r->message = WideToUtf8(BaseNameW(job.local));
-                SftpResult prog = *r;
-                bool ok = false;
-                if (isDir) {
-                    ok = UploadTree(sftp, job.local, job.remote, prog, onProgress, running_, cancelRequested_, paused_, ctx, opErr, 0);
-                    if (ok) r->message = "Uploaded folder " + WideToUtf8(BaseNameW(job.local));
-                } else {
-                    ok = DoUpload(sftp, job.local, job.remote, prog, onProgress, running_, cancelRequested_, paused_, ctx, opErr);
-                    if (ok) r->message = "Uploaded " + WideToUtf8(BaseNameW(job.local));
+                case Job::DownloadDir: {
+                    r->opName = "Download folder";
+                    r->message = RemoteBaseName(job.remote);
+                    SftpResult prog = *r;
+                    if (DownloadTree(sftp, job.remote, job.local, prog, onProgress, running_, cancelRequested_, paused_, ctx, opErr, 0)) {
+                        r->ok = true;
+                        r->message = "Downloaded folder " + RemoteBaseName(job.remote);
+                    } else {
+                        r->ok = false;
+                        r->message = opErr;
+                    }
+                    break;
                 }
-                r->ok = ok;
-                if (!ok) r->message = opErr;
-                if (ok && ctx.skipped > 0) r->message += " (skipped " + std::to_string(ctx.skipped) + ")";
-                break;
-            }
-            case Job::Mkdir: {
-                r->opName = "New Folder";
-                if (libssh2_sftp_mkdir(sftp, job.remote.c_str(), 0755) == 0) {
-                    r->ok = true;
-                    r->message = "Folder created";
-                } else {
-                    r->ok = false;
-                    r->message = SftpErr(sftp, ("Cannot create folder '" + job.remote + "'").c_str());
+                case Job::Upload: {
+                    DWORD attr = GetFileAttributesW(job.local.c_str());
+                    bool isDir = attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY);
+                    r->opName = isDir ? "Upload folder" : "Upload";
+                    r->message = WideToUtf8(BaseNameW(job.local));
+                    SftpResult prog = *r;
+                    bool ok = false;
+                    if (isDir) {
+                        ok = UploadTree(sftp, job.local, job.remote, prog, onProgress, running_, cancelRequested_, paused_, ctx, opErr, 0);
+                        if (ok) r->message = "Uploaded folder " + WideToUtf8(BaseNameW(job.local));
+                    } else {
+                        ok = DoUpload(sftp, job.local, job.remote, prog, onProgress, running_, cancelRequested_, paused_, ctx, opErr);
+                        if (ok) r->message = "Uploaded " + WideToUtf8(BaseNameW(job.local));
+                    }
+                    r->ok = ok;
+                    if (!ok) r->message = opErr;
+                    if (ok && ctx.skipped > 0) r->message += " (skipped " + std::to_string(ctx.skipped) + ")";
+                    break;
                 }
-                break;
-            }
-            case Job::CreateFile: {
-                r->opName = "New File";
-                LIBSSH2_SFTP_HANDLE* fh = libssh2_sftp_open_ex(
-                    sftp, job.remote.c_str(), (unsigned int)job.remote.size(),
-                    LIBSSH2_FXF_WRITE | LIBSSH2_FXF_CREAT | LIBSSH2_FXF_TRUNC, 0644,
-                    LIBSSH2_SFTP_OPENFILE);
-                if (fh) {
-                    libssh2_sftp_close_handle(fh);
-                    r->ok = true;
-                    r->message = "Created " + RemoteBaseName(job.remote);
-                } else {
-                    r->ok = false;
-                    r->message = SftpErr(sftp, "Cannot create file");
+                case Job::Mkdir: {
+                    r->opName = "New Folder";
+                    if (libssh2_sftp_mkdir(sftp, job.remote.c_str(), 0755) == 0) {
+                        r->ok = true;
+                        r->message = "Folder created";
+                    } else {
+                        r->ok = false;
+                        r->message = SftpErr(sftp, ("Cannot create folder '" + job.remote + "'").c_str());
+                    }
+                    break;
                 }
-                break;
-            }
-            case Job::Remove: {
-                r->opName = "Delete";
-                bool ok;
-                if (job.isDir) {
-                    ok = DeleteTree(sftp, job.remote, opErr, 0);
-                } else {
-                    ok = (libssh2_sftp_unlink(sftp, job.remote.c_str()) == 0);
-                    if (!ok) opErr = SftpErr(sftp, ("Cannot delete '" + job.remote + "'").c_str());
+                case Job::CreateFile: {
+                    r->opName = "New File";
+                    LIBSSH2_SFTP_HANDLE* fh = libssh2_sftp_open_ex(
+                        sftp, job.remote.c_str(), (unsigned int)job.remote.size(),
+                        LIBSSH2_FXF_WRITE | LIBSSH2_FXF_CREAT | LIBSSH2_FXF_TRUNC, 0644,
+                        LIBSSH2_SFTP_OPENFILE);
+                    if (fh) {
+                        libssh2_sftp_close_handle(fh);
+                        r->ok = true;
+                        r->message = "Created " + RemoteBaseName(job.remote);
+                    } else {
+                        r->ok = false;
+                        r->message = SftpErr(sftp, "Cannot create file");
+                    }
+                    break;
                 }
-                r->ok = ok;
-                r->message = ok ? "Deleted" : opErr;
-                break;
-            }
-            case Job::Rename: {
-                r->opName = "Rename";
-                int rc = libssh2_sftp_rename_ex(
-                    sftp, job.remote.c_str(), (unsigned int)job.remote.size(),
-                    job.remote2.c_str(), (unsigned int)job.remote2.size(),
-                    LIBSSH2_SFTP_RENAME_OVERWRITE | LIBSSH2_SFTP_RENAME_ATOMIC | LIBSSH2_SFTP_RENAME_NATIVE);
-                if (rc == 0) {
-                    r->ok = true;
-                    r->message = "Renamed";
-                } else {
-                    r->ok = false;
-                    r->message = SftpErr(sftp, "Rename failed");
+                case Job::Remove: {
+                    r->opName = "Delete";
+                    bool ok;
+                    if (job.isDir) {
+                        ok = DeleteTree(sftp, job.remote, opErr, 0);
+                    } else {
+                        ok = (libssh2_sftp_unlink(sftp, job.remote.c_str()) == 0);
+                        if (!ok) opErr = SftpErr(sftp, ("Cannot delete '" + job.remote + "'").c_str());
+                    }
+                    r->ok = ok;
+                    r->message = ok ? "Deleted" : opErr;
+                    break;
                 }
-                break;
+                case Job::Rename: {
+                    r->opName = "Rename";
+                    int rc = libssh2_sftp_rename_ex(
+                        sftp, job.remote.c_str(), (unsigned int)job.remote.size(),
+                        job.remote2.c_str(), (unsigned int)job.remote2.size(),
+                        LIBSSH2_SFTP_RENAME_OVERWRITE | LIBSSH2_SFTP_RENAME_ATOMIC | LIBSSH2_SFTP_RENAME_NATIVE);
+                    if (rc == 0) {
+                        r->ok = true;
+                        r->message = "Renamed";
+                    } else {
+                        r->ok = false;
+                        r->message = SftpErr(sftp, "Rename failed");
+                    }
+                    break;
+                }
+                case Job::SetPerm: {
+                    r->opName = "Permissions";
+                    LIBSSH2_SFTP_ATTRIBUTES attrs{};
+                    attrs.flags = LIBSSH2_SFTP_ATTR_PERMISSIONS;
+                    attrs.permissions = job.mode;
+                    int rc = libssh2_sftp_setstat(sftp, job.remote.c_str(), &attrs);
+                    if (rc == 0) { r->ok = true; r->message = "Permissions updated"; }
+                    else { r->ok = false; r->message = SftpErr(sftp, "Cannot change permissions"); }
+                    break;
+                }
             }
-            case Job::SetPerm: {
-                r->opName = "Permissions";
-                LIBSSH2_SFTP_ATTRIBUTES attrs{};
-                attrs.flags = LIBSSH2_SFTP_ATTR_PERMISSIONS;
-                attrs.permissions = job.mode;
-                int rc = libssh2_sftp_setstat(sftp, job.remote.c_str(), &attrs);
-                if (rc == 0) { r->ok = true; r->message = "Permissions updated"; }
-                else { r->ok = false; r->message = SftpErr(sftp, "Cannot change permissions"); }
-                break;
+            bool lost = !r->ok && attempt == 0 && looksLikeConnectionLost(r->message);
+            if (lost) {
+                if (reconnectSftp()) {
+                    lastKeepalive = GetTickCount64();
+                    continue;
+                }
+                postResult(std::move(r));
+                running_.store(false);
+                if (sftp) { libssh2_sftp_shutdown(sftp); sftp = nullptr; }
+                tr.disconnect();
+                return;
             }
+            postResult(std::move(r));
+            break;
         }
-        postResult(std::move(r));
         if (isTransfer) cancelRequested_.store(false);
     }
 
     // Fast shutdown: do not wait on blocking close/disconnect during reconnect/tab close.
-    libssh2_session_set_blocking(tr.sess, 0);
-    libssh2_sftp_shutdown(sftp);
+    if (tr.sess) libssh2_session_set_blocking(tr.sess, 0);
+    if (sftp) { libssh2_sftp_shutdown(sftp); sftp = nullptr; }
     tr.disconnect();
     {
         auto r = std::make_unique<SftpResult>();
