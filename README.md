@@ -2,11 +2,11 @@
 
 KubaTerm 是一个轻量级 Windows 原生桌面 SSH 终端与 SFTP 客户端，使用 C++17、Win32 GDI、`libghostty-vt` 与 `libssh2` 构建。它专注于日常远程运维最常用的两件事：高兼容性交互式终端和高速文件传输，并针对中文输入法（IME）下的输入与退格体验做了专门优化。
 
-项目目录：`D:\tmp\KubaTerm`
+
 
 ## 关于库巴大魔王
 
-<p><img src="assets/kuba.jpg" width="240" alt="库巴大魔王"></p>
+<p><img src="assets/kuba-logo.png"  alt="库巴大魔王"></p>
 
 这是 KubaTerm 的吉祥物兼“首席折腾官”——库巴大魔王。
 
@@ -16,7 +16,7 @@ KubaTerm 是一个轻量级 Windows 原生桌面 SSH 终端与 SFTP 客户端，
 
 后来，路过的程序员们发现，这位大魔王不仅能在终端里飞快地穿梭于跳板机和 SFTP 目录之间，还特别懂中文输入法的退格痛点——毕竟他自己敲命令时，也常被半个汉字气到喷火。于是大家把他的形象做成了 KubaTerm 的图标和吉祥物：亮蓝底色像机房里永不熄灭的指示灯，白色的 K 是他的名字，下面那道琥珀色光标，就是他的口头禅——“先敲回车，出了事本王顶着。”
 
-从此，库巴大魔王坐镇 KubaTerm，替他守着每一台服务器，也替每个深夜还在敲命令的人，留着一盏不会熄灭的终端。
+从此，库巴大魔王坐镇 KubaTerm，他守着每一台服务器，替每个深夜还在敲命令的人，留着一盏不会熄灭的终端。
 
 ## 1. 功能
 
@@ -63,7 +63,7 @@ KubaTerm 是一个轻量级 Windows 原生桌面 SSH 终端与 SFTP 客户端，
 - 远程目录列表：名称、大小、修改时间、所有者、所属组、权限/图标；目录优先排序。
 - **文件冲突处理**：上传/下载遇到同名文件时弹窗选择 覆盖 / 跳过 / 保留两者（自动重命名），并支持“对后续所有文件应用”。
 - **传输队列面板**：显示排队中/进行中/完成/失败/已取消任务及进度；支持重试失败任务、清除已完成任务、右键菜单，并可通过工具栏按钮隐藏/显示。
-- **远程文件打开/编辑**：右键“用默认编辑器打开”或双击文件使用内置语法高亮编辑器（类 MobaXterm，支持 C/C++、C#、Java、Kotlin、Go、Rust、Python、JS/TS、PHP、Ruby、Perl、Lua、Shell、PowerShell、Batch、SQL、JSON、XML/HTML、CSS、Markdown、INI/配置、YAML 等；带行号、查找、只读预览、保存后直接回传）；右键“打开”调用 Windows 系统自带应用选择窗口；“打开/再次编辑”会直接覆盖本地临时副本，不再弹出文件冲突；支持“复制文件路径到终端”。
+- **远程文件打开/编辑**：右键“用默认编辑器打开”或双击文件使用基于 Scintilla 的内置语法高亮编辑器（类 MobaXterm，支持 Shift 选择/多选区、原生撤销重做与剪贴板、C/C++、C#、Java、Kotlin、Go、Rust、Python、JS/TS、PHP、Ruby、Perl、Lua、Shell、PowerShell、Batch、SQL、JSON、XML/HTML、CSS、Markdown、INI/配置、YAML 等；带行号、查找、只读预览、保存后直接回传）；右键“打开”调用 Windows 系统自带应用选择窗口；“打开/再次编辑”会直接覆盖本地临时副本，不再弹出文件冲突；支持“复制文件路径到终端”。
 - **SFTP 工具栏**：使用自绘彩色矢量图标（返回上级、下载、上传、刷新、新建文件夹、删除、取消、队列开关），按钮 24×24，默认面板宽度下一行显示；路径栏为可下拉的历史/常用路径组合框（`/`、`/tmp`、`/var/log`、`/etc` 及访问记录）。
 - 导航：双击进入目录、Up、路径栏回车跳转、刷新/重连。
 - 文件操作：上传（多选/拖拽文件到面板）、上传文件夹（递归）、下载（单文件另存/多文件选目录/文件夹递归下载）、新建文件夹、重命名、删除、多选删除。
@@ -137,7 +137,7 @@ cd /d D:\tmp\KubaTerm
 build.bat
 ```
 
-版本号保存在根目录 `VERSION` 文件（格式 `主.次.修订`）。每次运行 `build.bat` 会自动把修订号加一，并将版本写入标题栏、关于窗口和 exe 属性（产品名称 `KubaTerm`、产品版本、版权 `KubaTerm.com`）。当前版本：`1.0.14`。
+版本号保存在根目录 `VERSION` 文件（格式 `主.次.修订`）。每次运行 `build.bat` 会自动把修订号加一，并将版本写入标题栏、关于窗口和 exe 属性（产品名称 `KubaTerm`、产品版本、版权 `KubaTerm.com`）。当前版本：`1.0.16`。
 
 或直接使用 CMake：
 
@@ -151,6 +151,7 @@ cmake --build build --config Release --parallel
 输出：单个独立可执行文件 `bin\KubaTerm.exe`（内置静态 VC 运行库、`ghostty-vt` / `libssh2` / `zlib` 运行库与许可文本）。首次运行会自动将内置运行库释放到 `%LOCALAPPDATA%\KubaTerm\runtime`，无需随附任何 DLL 或 licenses 目录，直接复制这一个 exe 即可运行。
 
 第三方组件：
+- `Scintilla` 4.4.4（内置编辑器内核，编译为静态库嵌入 exe）
 - `libghostty-vt`（MIT 许可，编译时以资源形式嵌入 exe）
 - `libssh2` 1.11.x（当前预编为 WinCNG 后端，BSD 许可，编译时以资源形式嵌入 exe；建议后续替换为 OpenSSL 3 后端以原生支持 Ed25519 与新版 OpenSSH 私钥）
 - `zlib`（zlib 许可）
@@ -189,6 +190,7 @@ third_party/
   libs/     ghostty-vt.dll, libssh2-1.dll, zlib1.dll（编译时嵌入 exe）
   licenses/ LICENSE, zlib-LICENSE.txt（编译时嵌入 exe，可在“帮助 > 开源许可”查看）
   libssh2.lib / libssh2.def
+  scintilla/  Scintilla 4.4.4 源码（内置编辑器）
 bin/
   KubaTerm.exe（单个独立 exe；运行时自动生成 KubaTerm.ini / KubaTerm.log）
 ```

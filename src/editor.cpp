@@ -1,6 +1,6 @@
 #include "editor.h"
 #include <commctrl.h>
-#include <richedit.h>
+#include <Scintilla.h>
 #include <windowsx.h>
 #include <unordered_set>
 #include <vector>
@@ -662,6 +662,40 @@ static void TokenizeLine(const std::wstring& line, EditorCtx* ctx, int& state, s
     TokenizeGenericLine(line, ctx->lang, out, state);
 }
 
+static sptr_t Sci(HWND h, unsigned int msg, uptr_t w = 0, sptr_t l = 0) {
+    return (sptr_t)SendMessageW(h, msg, (WPARAM)w, (LPARAM)l);
+}
+static COLORREF SciCol(uint32_t c) {
+    return RGB((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF);
+}
+static int BaseStyleIndex(uint32_t c) {
+    if (c == C_COMMENT) return 1;
+    if (c == C_STRING) return 2;
+    if (c == C_NUMBER) return 3;
+    if (c == C_KEYWORD) return 4;
+    if (c == C_CONTROL) return 5;
+    if (c == C_TYPE) return 6;
+    if (c == C_FUNC) return 7;
+    if (c == C_PREPROC) return 8;
+    if (c == C_ATTR) return 9;
+    if (c == C_TAG) return 10;
+    if (c == C_HEADING) return 11;
+    if (c == C_LINK) return 12;
+    if (c == C_VAR) return 13;
+    return 0;
+}
+static const uint32_t kBaseColors[14] = {
+    C_DEFAULT, C_COMMENT, C_STRING, C_NUMBER, C_KEYWORD, C_CONTROL, C_TYPE,
+    C_FUNC, C_PREPROC, C_ATTR, C_TAG, C_HEADING, C_LINK, C_VAR
+};
+static int StyleForSpan(const StyleSpan& sp) {
+    int base = BaseStyleIndex(sp.color);
+    if (sp.underline || base == 12) return 15; // underlined / link style
+    if (sp.bold) return 16;                    // bold heading style
+    if (base == 7 && sp.bold) return 17;
+    return 1 + base;
+}
+
 static bool ReadFileUtf8(const std::wstring& path, std::wstring& out, bool& usesCrlf) {
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -710,141 +744,179 @@ static bool WriteFileUtf8Ex(const std::wstring& path, const std::wstring& text, 
     return ok;
 }
 
-static std::wstring GetEditText(HWND edit) {
-    GETTEXTLENGTHEX gtl{};
-    gtl.flags = GTL_DEFAULT;
-    gtl.codepage = 1200;
-    LRESULT len = SendMessageW(edit, EM_GETTEXTLENGTHEX, (WPARAM)&gtl, 0);
+static std::wstring GetSciTextWide(HWND sci) {
+    LRESULT len = Sci(sci, SCI_GETLENGTH);
     if (len <= 0) return L"";
-    std::wstring s((size_t)len + 4, L'\0');
-    GETTEXTEX gte{};
-    gte.cb = (DWORD)((len + 2) * sizeof(wchar_t));
-    gte.flags = GT_DEFAULT;
-    gte.codepage = 1200;
-    LRESULT got = SendMessageW(edit, EM_GETTEXTEX, (WPARAM)&gte, (LPARAM)s.data());
-    if (got < 0) got = 0;
-    if (got >= 0) s.resize((size_t)std::min<LRESULT>(got, len + 1));
-    s.resize(wcslen(s.c_str()));
-    return s;
+    std::string bytes((size_t)len + 1, '\0');
+    Sci(sci, SCI_GETTEXT, (uptr_t)bytes.size(), (sptr_t)bytes.data());
+    bytes.resize((size_t)len);
+    return Utf8ToWide(bytes);
 }
 
-static void ApplyCharFormat(HWND edit, uint32_t color, bool underline, bool bold) {
-    CHARFORMAT2W cf{};
-    cf.cbSize = sizeof(cf);
-    cf.dwMask = CFM_COLOR | CFM_UNDERLINE | CFM_BOLD;
-    cf.crTextColor = RGB((color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF);
-    cf.dwEffects = (underline ? CFE_UNDERLINE : 0) | (bold ? CFE_BOLD : 0);
-    SendMessageW(edit, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&cf);
-}
-
-static void ApplyDefaultCharFormat(EditorCtx* ctx) {
-    CHARFORMAT2W cf{};
-    cf.cbSize = sizeof(cf);
-    cf.dwMask = CFM_COLOR | CFM_FACE | CFM_SIZE | CFM_BOLD | CFM_UNDERLINE;
-    cf.crTextColor = RGB(0xD4, 0xD4, 0xD4);
-    cf.yHeight = 210;
-    cf.dwEffects = 0;
-    wcscpy_s(cf.szFaceName, L"Consolas");
-    SendMessageW(ctx->edit, EM_SETCHARFORMAT, SCF_DEFAULT | SCF_ALL, (LPARAM)&cf);
-}
-
-static void UpdateLineHeight(EditorCtx* ctx) {
-    if (!ctx || !ctx->edit) return;
-    int count = (int)SendMessageW(ctx->edit, EM_GETLINECOUNT, 0, 0);
-    int fallback = 19;
-    if (ctx->font) {
-        HDC dc = GetDC(ctx->edit);
-        if (dc) {
-            HGDIOBJ of = SelectObject(dc, ctx->font);
-            TEXTMETRICW tm{};
-            if (GetTextMetricsW(dc, &tm)) fallback = std::max(12, (int)tm.tmHeight + (int)tm.tmExternalLeading + 3);
-            SelectObject(dc, of);
-            ReleaseDC(ctx->edit, dc);
+static std::wstring NormalizeSciLine(const std::wstring& text, std::vector<std::wstring>& lines) {
+    lines.clear();
+    std::wstring cur;
+    for (size_t i = 0; i < text.size(); ++i) {
+        wchar_t c = text[i];
+        if (c == L'\r') {
+            if (i + 1 < text.size() && text[i + 1] == L'\n') ++i;
+            lines.push_back(cur);
+            cur.clear();
+        } else if (c == L'\n') {
+            lines.push_back(cur);
+            cur.clear();
+        } else {
+            cur.push_back(c);
         }
     }
-    ctx->lineHeight = fallback;
-    if (count >= 2) {
-        int i0 = (int)SendMessageW(ctx->edit, EM_LINEINDEX, 0, 0);
-        int i1 = (int)SendMessageW(ctx->edit, EM_LINEINDEX, 1, 0);
-        if (i0 >= 0 && i1 >= 0) {
-            POINTL p0{}, p1{};
-            LRESULT r0 = SendMessageW(ctx->edit, EM_POSFROMCHAR, (WPARAM)&p0, (LPARAM)i0);
-            LRESULT r1 = SendMessageW(ctx->edit, EM_POSFROMCHAR, (WPARAM)&p1, (LPARAM)i1);
-            if (r0 != -1 && r1 != -1) {
-                int d = p1.y - p0.y;
-                if (d >= 8 && d <= 120) ctx->lineHeight = d;
+    lines.push_back(cur);
+    return text;
+}
+
+static void SetupScintillaStyles(EditorCtx* ctx) {
+    HWND sci = ctx->edit;
+    Sci(sci, SCI_SETCODEPAGE, SC_CP_UTF8, 0);
+    Sci(sci, SCI_STYLESETFONT, STYLE_DEFAULT, (sptr_t)"Consolas");
+    Sci(sci, SCI_STYLESETSIZE, STYLE_DEFAULT, 11);
+    Sci(sci, SCI_STYLESETFORE, STYLE_DEFAULT, (sptr_t)SciCol(C_DEFAULT));
+    Sci(sci, SCI_STYLESETBACK, STYLE_DEFAULT, (sptr_t)SciCol(0x1E1E1E));
+    Sci(sci, SCI_STYLECLEARALL, 0, 0);
+    for (int base = 0; base < 14; ++base) {
+        int id = 1 + base;
+        Sci(sci, SCI_STYLESETFORE, id, (sptr_t)SciCol(kBaseColors[base]));
+        Sci(sci, SCI_STYLESETBACK, id, (sptr_t)SciCol(0x1E1E1E));
+        Sci(sci, SCI_STYLESETFONT, id, (sptr_t)"Consolas");
+        Sci(sci, SCI_STYLESETSIZE, id, 11);
+    }
+    Sci(sci, SCI_STYLESETFORE, 15, (sptr_t)SciCol(C_LINK));
+    Sci(sci, SCI_STYLESETUNDERLINE, 15, 1);
+    Sci(sci, SCI_STYLESETBACK, 15, (sptr_t)SciCol(0x1E1E1E));
+    Sci(sci, SCI_STYLESETFONT, 15, (sptr_t)"Consolas");
+    Sci(sci, SCI_STYLESETSIZE, 15, 11);
+    Sci(sci, SCI_STYLESETFORE, 16, (sptr_t)SciCol(C_HEADING));
+    Sci(sci, SCI_STYLESETBOLD, 16, 1);
+    Sci(sci, SCI_STYLESETBACK, 16, (sptr_t)SciCol(0x1E1E1E));
+    Sci(sci, SCI_STYLESETFONT, 16, (sptr_t)"Consolas");
+    Sci(sci, SCI_STYLESETSIZE, 16, 11);
+    Sci(sci, SCI_STYLESETFORE, 17, (sptr_t)SciCol(C_FUNC));
+    Sci(sci, SCI_STYLESETBOLD, 17, 1);
+    Sci(sci, SCI_STYLESETBACK, 17, (sptr_t)SciCol(0x1E1E1E));
+    Sci(sci, SCI_STYLESETFONT, 17, (sptr_t)"Consolas");
+    Sci(sci, SCI_STYLESETSIZE, 17, 11);
+
+    Sci(sci, SCI_STYLESETFORE, STYLE_LINENUMBER, (sptr_t)SciCol(0x858585));
+    Sci(sci, SCI_STYLESETBACK, STYLE_LINENUMBER, (sptr_t)SciCol(0x252526));
+    Sci(sci, SCI_STYLESETFONT, STYLE_LINENUMBER, (sptr_t)"Consolas");
+    Sci(sci, SCI_STYLESETSIZE, STYLE_LINENUMBER, 10);
+    Sci(sci, SCI_SETMARGINTYPEN, 0, SC_MARGIN_NUMBER);
+    Sci(sci, SCI_SETMARGINWIDTHN, 0, 52);
+    Sci(sci, SCI_SETMARGINWIDTHN, 1, 0);
+    Sci(sci, SCI_SETMARGINBACKN, 0, (sptr_t)SciCol(0x252526));
+    Sci(sci, SCI_SETWRAPMODE, SC_WRAP_NONE, 0);
+    Sci(sci, SCI_SETMARGINLEFT, 0, 6);
+    Sci(sci, SCI_SETMARGINRIGHT, 0, 6);
+    Sci(sci, SCI_SETSELBACK, 1, (sptr_t)SciCol(0x264F78));
+    Sci(sci, SCI_SETSELFORE, 1, (sptr_t)SciCol(0xFFFFFF));
+    Sci(sci, SCI_SETADDITIONALSELBACK, 1, (sptr_t)SciCol(0x264F78));
+    Sci(sci, SCI_SETADDITIONALSELALPHA, 1, 100);
+    Sci(sci, SCI_SETCARETFORE, (uptr_t)SciCol(0xE5E5E5));
+    Sci(sci, SCI_SETCARETLINEVISIBLE, 1, 0);
+    Sci(sci, SCI_SETCARETLINEBACK, (uptr_t)SciCol(0x232326));
+    Sci(sci, SCI_SETCARETLINEBACKALPHA, 0, 120);
+    Sci(sci, SCI_SETMULTIPLESELECTION, 1, 0);
+    Sci(sci, SCI_SETADDITIONALSELECTIONTYPING, 1, 0);
+    Sci(sci, SCI_SETSCROLLWIDTHTRACKING, 1, 0);
+    Sci(sci, SCI_SETSCROLLWIDTH, 200, 0);
+    Sci(sci, SCI_SETVIRTUALSPACEOPTIONS, 0, 0);
+    Sci(sci, SCI_SETSAVEPOINT, 0, 0);
+    Sci(sci, SCI_SETLEXER, 0, 0);
+    Sci(sci, SCI_EMPTYUNDOBUFFER, 0, 0);
+}
+
+static std::vector<int> Utf8OffsetsForWideLine(const std::wstring& line) {
+    std::vector<int> offs(line.size() + 1, 0);
+    int bytes = 0;
+    for (size_t i = 0; i < line.size(); ++i) {
+        offs[i] = bytes;
+        uint32_t cp = (uint32_t)line[i];
+        if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < line.size()) {
+            uint32_t lo = (uint32_t)line[i + 1];
+            if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                offs[i + 1] = bytes; // second surrogate maps to same start
+                bytes += 4;
+                ++i;
+                offs[i] = bytes;
+                continue;
             }
         }
+        if (cp <= 0x7F) bytes += 1;
+        else if (cp <= 0x7FF) bytes += 2;
+        else bytes += 3;
     }
+    offs[line.size()] = bytes;
+    return offs;
 }
 
 static void HighlightDocument(EditorCtx* ctx) {
     if (!ctx || !ctx->edit || ctx->coloring) return;
     ctx->coloring = true;
-    HWND edit = ctx->edit;
-    int totalChars = (int)SendMessageW(edit, WM_GETTEXTLENGTH, 0, 0);
-    if (totalChars <= 0) {
-        ctx->coloring = false;
-        return;
-    }
-    std::wstring text = GetEditText(edit);
+    HWND sci = ctx->edit;
+    std::wstring text = GetSciTextWide(sci);
     std::vector<std::wstring> lines;
-    {
-        std::wstring cur;
-        for (size_t i = 0; i < text.size(); ++i) {
-            wchar_t c = text[i];
-            if (c == L'\r') {
-                if (i + 1 < text.size() && text[i + 1] == L'\n') ++i;
-                lines.push_back(cur); cur.clear();
-            } else if (c == L'\n') {
-                lines.push_back(cur); cur.clear();
-            } else {
-                cur.push_back(c);
-            }
-        }
-        lines.push_back(cur);
-    }
-    int lineCount = (int)SendMessageW(edit, EM_GETLINECOUNT, 0, 0);
-    CHARRANGE oldSel{};
-    SendMessageW(edit, EM_EXGETSEL, 0, (LPARAM)&oldSel);
-    SendMessageW(edit, EM_HIDESELECTION, TRUE, 0);
-    SendMessageW(edit, WM_SETREDRAW, FALSE, 0);
-
-    CHARRANGE all{0, totalChars};
-    SendMessageW(edit, EM_EXSETSEL, 0, (LPARAM)&all);
-    ApplyCharFormat(edit, C_DEFAULT, false, false);
-
-    int state = 0;
+    NormalizeSciLine(text, lines);
+    int lineCount = (int)Sci(sci, SCI_GETLINECOUNT);
     int maxLines = std::min((int)lines.size(), lineCount);
-    if (maxLines > 30000) maxLines = 30000;
+    int state = 0;
     for (int ln = 0; ln < maxLines; ++ln) {
         const std::wstring& line = lines[(size_t)ln];
-        if (line.empty()) continue;
         std::vector<StyleSpan> spans;
-        TokenizeLine(line, ctx, state, spans);
-        if (spans.empty()) continue;
-        int lineStart = (int)SendMessageW(edit, EM_LINEINDEX, (WPARAM)ln, 0);
+        if (!line.empty()) TokenizeLine(line, ctx, state, spans);
+        sptr_t lineStart = Sci(sci, SCI_POSITIONFROMLINE, (uptr_t)ln);
         if (lineStart < 0) continue;
-        int lineLen = (int)SendMessageW(edit, EM_LINELENGTH, (WPARAM)lineStart, 0);
-        int maxCol = std::min((int)line.size(), lineLen > 0 ? lineLen : (int)line.size());
+        sptr_t lineEnd = Sci(sci, SCI_GETLINEENDPOSITION, (uptr_t)ln);
+        int contentBytes = (int)std::max<sptr_t>(0, lineEnd - lineStart);
+        sptr_t nextStart = (ln + 1 < lineCount) ? Sci(sci, SCI_POSITIONFROMLINE, (uptr_t)(ln + 1)) : lineEnd;
+        int totalBytes = (ln + 1 < lineCount) ? (int)(nextStart - lineStart) : contentBytes;
+        if (totalBytes <= 0) continue;
+        std::vector<int> u2b = Utf8OffsetsForWideLine(line);
+        Sci(sci, SCI_STARTSTYLING, (uptr_t)lineStart, 0xFF);
+        int cur = 0;
         for (const auto& sp : spans) {
             int s = std::max(0, sp.start);
-            int e = std::min(maxCol, sp.start + sp.len);
+            int e = std::min((int)line.size(), sp.start + sp.len);
             if (e <= s) continue;
-            CHARRANGE r{lineStart + s, lineStart + e};
-            SendMessageW(edit, EM_EXSETSEL, 0, (LPARAM)&r);
-            ApplyCharFormat(edit, sp.color, sp.underline, sp.bold);
+            int bs = u2b[(size_t)s];
+            int be = u2b[(size_t)e];
+            bs = std::min(bs, contentBytes);
+            be = std::min(be, contentBytes);
+            if (be <= cur) continue;
+            if (bs < cur) bs = cur;
+            if (bs > cur) {
+                Sci(sci, SCI_SETSTYLING, (uptr_t)(bs - cur), 0);
+                cur = bs;
+            }
+            if (be > cur) {
+                Sci(sci, SCI_SETSTYLING, (uptr_t)(be - cur), StyleForSpan(sp));
+                cur = be;
+            }
         }
+        if (cur < totalBytes) Sci(sci, SCI_SETSTYLING, (uptr_t)(totalBytes - cur), 0);
     }
-    SendMessageW(edit, EM_EXSETSEL, 0, (LPARAM)&oldSel);
-    SendMessageW(edit, EM_HIDESELECTION, FALSE, 0);
-    SendMessageW(edit, WM_SETREDRAW, TRUE, 0);
-    InvalidateRect(edit, nullptr, TRUE);
     ctx->coloring = false;
+}
+
+static void UpdateMarginWidth(EditorCtx* ctx) {
+    if (!ctx || !ctx->edit) return;
+    int lines = (int)Sci(ctx->edit, SCI_GETLINECOUNT);
+    int digits = 2;
+    for (int n = std::max(1, lines); n >= 100; n /= 10) ++digits;
+    int w = digits * 8 + 18;
+    Sci(ctx->edit, SCI_SETMARGINWIDTHN, 0, (uptr_t)w);
 }
 
 static void UpdateTitle(EditorCtx* ctx) {
     if (!ctx || !ctx->hwnd) return;
+    ctx->modified = Sci(ctx->edit, SCI_GETMODIFY) != 0;
     std::wstring title = (ctx->modified ? L"*" : L"") + ctx->name + L" - KubaTerm Editor [" +
                          LangName(ctx->lang) + (ctx->readOnly ? L" - Preview" : L"") + L"]";
     SetWindowTextW(ctx->hwnd, title.c_str());
@@ -852,15 +924,10 @@ static void UpdateTitle(EditorCtx* ctx) {
 
 static void UpdateStatus(EditorCtx* ctx) {
     if (!ctx || !ctx->edit || !ctx->status) return;
-    CHARRANGE sel{};
-    SendMessageW(ctx->edit, EM_EXGETSEL, 0, (LPARAM)&sel);
-    int pos = (int)sel.cpMin;
-    int line = (int)SendMessageW(ctx->edit, EM_LINEFROMCHAR, (WPARAM)pos, 0);
-    int lineStart = (int)SendMessageW(ctx->edit, EM_LINEINDEX, (WPARAM)line, 0);
-    int col = pos - lineStart;
-    if (line < 0) line = 0;
-    if (col < 0) col = 0;
-    std::wstring s = L"Ln " + std::to_wstring(line + 1) + L", Col " + std::to_wstring(col + 1) +
+    sptr_t pos = Sci(ctx->edit, SCI_GETCURRENTPOS);
+    int line = (int)Sci(ctx->edit, SCI_LINEFROMPOSITION, (uptr_t)pos) + 1;
+    int col = (int)Sci(ctx->edit, SCI_GETCOLUMN, (uptr_t)pos) + 1;
+    std::wstring s = L"Ln " + std::to_wstring(line) + L", Col " + std::to_wstring(col) +
                      L"   |   " + LangName(ctx->lang) + L"   |   UTF-8" +
                      (ctx->readOnly ? L"   |   Preview" : L"");
     SetWindowTextW(ctx->status, s.c_str());
@@ -873,13 +940,9 @@ static void LayoutEditor(EditorCtx* ctx) {
     int W = rc.right - rc.left;
     int H = rc.bottom - rc.top;
     const int barH = 38;
-    int lineCount = ctx->edit ? (int)SendMessageW(ctx->edit, EM_GETLINECOUNT, 0, 0) : 1;
-    int digits = 2;
-    for (int n = std::max(1, lineCount); n >= 100; n /= 10) ++digits;
-    int gutterW = digits * 8 + 20;
     int editH = std::max(20, H - barH);
-    if (ctx->gutter) MoveWindow(ctx->gutter, 0, 0, gutterW, editH, TRUE);
-    if (ctx->edit) MoveWindow(ctx->edit, gutterW, 0, std::max(50, W - gutterW), editH, TRUE);
+    if (ctx->edit) MoveWindow(ctx->edit, 0, 0, W, editH, TRUE);
+    UpdateMarginWidth(ctx);
     if (ctx->status) MoveWindow(ctx->status, 10, H - barH, std::max(80, W - 420), barH, TRUE);
     int findW = 180;
     int findX = std::max(10, W - 160 - findW - 10);
@@ -890,23 +953,17 @@ static void LayoutEditor(EditorCtx* ctx) {
 
 static bool SaveEditor(EditorCtx* ctx, bool closeAfter) {
     if (!ctx || !ctx->edit) return false;
-    std::wstring text = GetEditText(ctx->edit);
+    std::wstring text = GetSciTextWide(ctx->edit);
     if (!WriteFileUtf8Ex(ctx->path, text, ctx->usesCrlf)) {
         MessageBoxW(ctx->hwnd, Tr(L"保存本地文件失败。", L"Failed to save the local file."),
                     L"KubaTerm", MB_OK | MB_ICONERROR);
         return false;
     }
+    Sci(ctx->edit, SCI_SETSAVEPOINT, 0, 0);
     ctx->modified = false;
     ctx->savedOnce = true;
     if (ctx->onSaved) ctx->onSaved(ctx->path);
-    if (ctx->status) {
-        CHARRANGE oldSel{};
-        SendMessageW(ctx->edit, EM_EXGETSEL, 0, (LPARAM)&oldSel);
-        UpdateStatus(ctx);
-        std::wstring msg = L"Saved & uploaded";
-        SetWindowTextW(ctx->status, msg.c_str());
-        // status returns to Ln/Col on next edit/selection
-    }
+    if (ctx->status) SetWindowTextW(ctx->status, Tr(L"已保存并上传。", L"Saved and uploaded."));
     UpdateTitle(ctx);
     if (closeAfter) DestroyWindow(ctx->hwnd);
     return true;
@@ -914,7 +971,8 @@ static bool SaveEditor(EditorCtx* ctx, bool closeAfter) {
 
 static void CloseEditor(EditorCtx* ctx) {
     if (!ctx) return;
-    if (ctx->modified) {
+    bool modified = ctx->edit && Sci(ctx->edit, SCI_GETMODIFY) != 0;
+    if (modified) {
         int r = MessageBoxW(ctx->hwnd, Tr(L"文件已修改，是否保存？", L"The file has been modified. Save changes?"),
                             L"KubaTerm", MB_YESNOCANCEL | MB_ICONQUESTION);
         if (r == IDCANCEL) return;
@@ -930,22 +988,18 @@ static bool FindNext(EditorCtx* ctx) {
     if (!ctx || !ctx->edit || !ctx->findEdit) return false;
     wchar_t buf[512] = {0};
     GetWindowTextW(ctx->findEdit, buf, 511);
-    std::wstring needle = buf;
-    if (needle.empty()) return false;
-    CHARRANGE sel{};
-    SendMessageW(ctx->edit, EM_EXGETSEL, 0, (LPARAM)&sel);
-    LONG start = sel.cpMax;
-    int total = (int)SendMessageW(ctx->edit, WM_GETTEXTLENGTH, 0, 0);
+    std::wstring needleW = buf;
+    if (needleW.empty()) return false;
+    std::string needle = WideToUtf8(needleW);
+    sptr_t total = Sci(ctx->edit, SCI_GETLENGTH);
+    sptr_t start = Sci(ctx->edit, SCI_GETSELECTIONEND);
+    Sci(ctx->edit, SCI_SETSEARCHFLAGS, SCFIND_NONE, 0);
     for (int pass = 0; pass < 2; ++pass) {
-        FINDTEXTEXW ft{};
-        ft.chrg.cpMin = pass == 0 ? start : 0;
-        ft.chrg.cpMax = total;
-        ft.lpstrText = needle.c_str();
-        LRESULT found = SendMessageW(ctx->edit, EM_FINDTEXTEXW, FR_DOWN, (LPARAM)&ft);
+        Sci(ctx->edit, SCI_SETTARGETRANGE, (uptr_t)(pass == 0 ? start : 0), (sptr_t)total);
+        sptr_t found = Sci(ctx->edit, SCI_SEARCHINTARGET, (uptr_t)needle.size(), (sptr_t)needle.c_str());
         if (found != -1) {
-            CHARRANGE r{ft.chrgText.cpMin, ft.chrgText.cpMax};
-            SendMessageW(ctx->edit, EM_EXSETSEL, 0, (LPARAM)&r);
-            SendMessageW(ctx->edit, EM_SCROLLCARET, 0, 0);
+            Sci(ctx->edit, SCI_SETSEL, (uptr_t)found, (sptr_t)(found + (sptr_t)needle.size()));
+            Sci(ctx->edit, SCI_SCROLLCARET, 0, 0);
             SetFocus(ctx->edit);
             return true;
         }
@@ -962,34 +1016,23 @@ static void ShowFindBar(EditorCtx* ctx) {
     LayoutEditor(ctx);
 }
 
-static LRESULT CALLBACK EditorEditSubclass(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
-                                           UINT_PTR, DWORD_PTR ref) {
+static void UpdateFindTextStyle(EditorCtx* ctx) {
+    // Search highlight indicator
+    Sci(ctx->edit, SCI_INDICSETSTYLE, 0, INDIC_ROUNDBOX);
+    Sci(ctx->edit, SCI_INDICSETFORE, 0, (sptr_t)SciCol(0x515151));
+    Sci(ctx->edit, SCI_INDICSETALPHA, 0, 100);
+}
+
+static LRESULT CALLBACK EditorSciSubclass(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
+                                          UINT_PTR, DWORD_PTR ref) {
     auto* ctx = reinterpret_cast<EditorCtx*>(ref);
     if (ctx && msg == WM_KEYDOWN) {
         bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         if (ctrl && wParam == 'S') { SaveEditor(ctx, false); return 0; }
         if (ctrl && wParam == 'F') { ShowFindBar(ctx); return 0; }
     }
-    LRESULT r = DefSubclassProc(hwnd, msg, wParam, lParam);
-    if (ctx) {
-        switch (msg) {
-            case WM_VSCROLL:
-            case WM_HSCROLL:
-            case WM_MOUSEWHEEL:
-            case WM_KEYDOWN:
-            case WM_KEYUP:
-            case WM_LBUTTONUP:
-            case WM_SIZE:
-                if (ctx->gutter) InvalidateRect(ctx->gutter, nullptr, FALSE);
-                UpdateStatus(ctx);
-                break;
-            case WM_NCDESTROY:
-                RemoveWindowSubclass(hwnd, EditorEditSubclass, 1);
-                break;
-            default: break;
-        }
-    }
-    return r;
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, EditorSciSubclass, 1);
+    return DefSubclassProc(hwnd, msg, wParam, lParam);
 }
 
 static LRESULT CALLBACK EditorFindSubclass(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
@@ -1007,73 +1050,6 @@ static LRESULT CALLBACK EditorFindSubclass(HWND hwnd, UINT msg, WPARAM wParam, L
     return DefSubclassProc(hwnd, msg, wParam, lParam);
 }
 
-static LRESULT CALLBACK GutterWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    auto* ctx = reinterpret_cast<EditorCtx*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-    switch (msg) {
-        case WM_NCCREATE: {
-            auto* cs = (CREATESTRUCTW*)lParam;
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
-            return TRUE;
-        }
-        case WM_ERASEBKGND:
-            return 1;
-        case WM_PAINT: {
-            PAINTSTRUCT ps;
-            HDC dc = BeginPaint(hwnd, &ps);
-            RECT rc{};
-            GetClientRect(hwnd, &rc);
-            HBRUSH bg = CreateSolidBrush(RGB(37, 37, 38));
-            FillRect(dc, &rc, bg);
-            DeleteObject(bg);
-            HPEN sep = CreatePen(PS_SOLID, 1, RGB(62, 62, 66));
-            HGDIOBJ op = SelectObject(dc, sep);
-            MoveToEx(dc, rc.right - 1, 0, nullptr);
-            LineTo(dc, rc.right - 1, rc.bottom);
-            SelectObject(dc, op);
-            DeleteObject(sep);
-            if (ctx && ctx->edit) {
-                SetBkMode(dc, TRANSPARENT);
-                SetTextColor(dc, RGB(133, 133, 133));
-                HGDIOBJ of = SelectObject(dc, ctx->gutterFont ? ctx->gutterFont : ctx->uiFont);
-                int first = (int)SendMessageW(ctx->edit, EM_GETFIRSTVISIBLELINE, 0, 0);
-                int total = (int)SendMessageW(ctx->edit, EM_GETLINECOUNT, 0, 0);
-                int lh = ctx->lineHeight > 4 ? ctx->lineHeight : 19;
-                int topY = 0;
-                if (first < total) {
-                    int idx = (int)SendMessageW(ctx->edit, EM_LINEINDEX, (WPARAM)first, 0);
-                    POINTL pt{};
-                    if (idx >= 0 && SendMessageW(ctx->edit, EM_POSFROMCHAR, (WPARAM)&pt, (LPARAM)idx) != -1) {
-                        topY = pt.y;
-                        if (first + 1 < total) {
-                            int idx2 = (int)SendMessageW(ctx->edit, EM_LINEINDEX, (WPARAM)(first + 1), 0);
-                            POINTL pt2{};
-                            if (idx2 >= 0 && SendMessageW(ctx->edit, EM_POSFROMCHAR, (WPARAM)&pt2, (LPARAM)idx2) != -1) {
-                                int d = pt2.y - pt.y;
-                                if (d >= 8 && d <= 120) lh = d;
-                            }
-                        }
-                    }
-                }
-                int maxLines = std::min(total, first + ((int)rc.bottom / std::max(8, lh)) + 3);
-                for (int ln = first; ln < maxLines; ++ln) {
-                    int y = topY + (ln - first) * lh;
-                    if (y > rc.bottom) break;
-                    if (y + lh < 0) continue;
-                    std::wstring num = std::to_wstring(ln + 1);
-                    RECT nr{0, y, rc.right - 8, y + lh};
-                    DrawTextW(dc, num.c_str(), (int)num.size(), &nr,
-                              DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-                }
-                SelectObject(dc, of);
-            }
-            EndPaint(hwnd, &ps);
-            return 0;
-        }
-        default: break;
-    }
-    return DefWindowProcW(hwnd, msg, wParam, lParam);
-}
-
 static LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     auto* ctx = reinterpret_cast<EditorCtx*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     switch (msg) {
@@ -1088,12 +1064,6 @@ static LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             ctx->hwnd = hwnd;
             ctx->lang = DetectLang(ctx->name);
             ctx->uiFont = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
-            ctx->font = CreateFontW(-15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                    OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                                    FIXED_PITCH | FF_MODERN, L"Consolas");
-            ctx->gutterFont = CreateFontW(-13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                          OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                                          FIXED_PITCH | FF_MODERN, L"Consolas");
 
             HMENU bar = CreateMenu();
             HMENU fm = CreatePopupMenu();
@@ -1117,26 +1087,14 @@ static LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             ctx->menu = bar;
             SetMenu(hwnd, bar);
 
-            if (!LoadLibraryW(L"Msftedit.dll")) {
-                MessageBoxW(hwnd, L"Msftedit.dll is not available.", L"KubaTerm", MB_OK | MB_ICONERROR);
-                return -1;
-            }
-            ctx->gutter = CreateWindowExW(0, kGutterClass, L"",
-                                          WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
-                                          0, 0, 48, 100, hwnd, (HMENU)(INT_PTR)IDC_ED_GUTTER, g_hInst, ctx);
-            ctx->edit = CreateWindowExW(WS_EX_CLIENTEDGE, MSFTEDIT_CLASS, L"",
-                                        WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_HSCROLL | WS_CLIPSIBLINGS |
-                                        WS_TABSTOP | ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL | ES_NOHIDESEL,
+            Scintilla_RegisterClasses(g_hInst);
+            ctx->edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"Scintilla", L"",
+                                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPCHILDREN,
                                         0, 0, 100, 100, hwnd, (HMENU)(INT_PTR)IDC_ED_TEXT, g_hInst, nullptr);
             if (!ctx->edit) return -1;
-            SendMessageW(ctx->edit, EM_SETBKGNDCOLOR, 0, (LPARAM)RGB(30, 30, 30));
-            SendMessageW(ctx->edit, EM_EXLIMITTEXT, 0, 64 * 1024 * 1024);
-            SendMessageW(ctx->edit, EM_SETUNDOLIMIT, 200, 0);
-            SendMessageW(ctx->edit, EM_AUTOURLDETECT, FALSE, 0);
-            SendMessageW(ctx->edit, EM_SETTARGETDEVICE, 0, 1);
-            SendMessageW(ctx->edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(6, 6));
-            ApplyDefaultCharFormat(ctx);
-            SetWindowSubclass(ctx->edit, EditorEditSubclass, 1, (DWORD_PTR)ctx);
+            SetWindowSubclass(ctx->edit, EditorSciSubclass, 1, (DWORD_PTR)ctx);
+            SetupScintillaStyles(ctx);
+            UpdateFindTextStyle(ctx);
 
             ctx->findEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
                                             WS_CHILD | ES_AUTOHSCROLL,
@@ -1156,40 +1114,38 @@ static LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             for (HWND c : {ctx->status, ctx->saveBtn, ctx->closeBtn}) {
                 if (c && ctx->uiFont) SendMessageW(c, WM_SETFONT, (WPARAM)ctx->uiFont, TRUE);
             }
-            SendMessageW(ctx->edit, WM_SETFONT, (WPARAM)ctx->font, TRUE);
             LayoutEditor(ctx);
-            SendMessageW(ctx->edit, EM_SETTARGETDEVICE, 0, 1);
-            UpdateLineHeight(ctx);
 
             std::wstring text;
             bool ok = ReadFileUtf8(ctx->path, text, ctx->usesCrlf);
             std::wstring display;
-            display.reserve(text.size() + 32);
+            display.reserve(text.size() + 16);
             for (wchar_t c : text) {
                 if (c == L'\r') continue;
-                if (c == L'\n') display += L"\r\n";
-                else display.push_back(c);
+                display.push_back(c);
             }
+            std::string utf8 = WideToUtf8(display);
             ctx->loading = true;
-            SetWindowTextW(ctx->edit, display.c_str());
+            ctx->coloring = true;
+            Sci(ctx->edit, SCI_SETTEXT, 0, (sptr_t)utf8.c_str());
+            ctx->coloring = false;
             ctx->loading = false;
             ctx->modified = false;
             if (!ok && ctx->status)
                 SetWindowTextW(ctx->status, Tr(L"无法读取文件内容。", L"Cannot read file contents."));
-            ApplyDefaultCharFormat(ctx);
             HighlightDocument(ctx);
-            SendMessageW(ctx->edit, EM_SETMODIFY, FALSE, 0);
-            SendMessageW(ctx->edit, EM_SETSEL, 0, 0);
-            UpdateLineHeight(ctx);
+            Sci(ctx->edit, SCI_SETSAVEPOINT, 0, 0);
+            Sci(ctx->edit, SCI_EMPTYUNDOBUFFER, 0, 0);
+            Sci(ctx->edit, SCI_SETSEL, 0, 0);
+            UpdateMarginWidth(ctx);
             LayoutEditor(ctx);
             UpdateStatus(ctx);
             UpdateTitle(ctx);
-            if (ctx->edit) SetFocus(ctx->edit);
+            SetFocus(ctx->edit);
             return 0;
         }
         case WM_SIZE:
             LayoutEditor(ctx);
-            if (ctx && ctx->gutter) InvalidateRect(ctx->gutter, nullptr, FALSE);
             return 0;
         case WM_SETFOCUS:
             if (ctx && ctx->edit) SetFocus(ctx->edit);
@@ -1199,9 +1155,9 @@ static LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 KillTimer(hwnd, 1);
                 ctx->highlightTimer = 0;
                 HighlightDocument(ctx);
-                UpdateLineHeight(ctx);
+                UpdateMarginWidth(ctx);
                 UpdateStatus(ctx);
-                if (ctx->gutter) InvalidateRect(ctx->gutter, nullptr, FALSE);
+                UpdateTitle(ctx);
                 return 0;
             }
             break;
@@ -1209,30 +1165,20 @@ static LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             int id = LOWORD(wParam);
             int code = HIWORD(wParam);
             if (!ctx) break;
-            if (id == IDC_ED_TEXT && code == EN_CHANGE && !ctx->loading && !ctx->coloring) {
-                ctx->modified = true;
-                UpdateTitle(ctx);
-                UpdateStatus(ctx);
-                if (ctx->highlightTimer) KillTimer(hwnd, 1);
-                ctx->highlightTimer = 1;
-                SetTimer(hwnd, 1, 260, nullptr);
-                if (ctx->gutter) InvalidateRect(ctx->gutter, nullptr, FALSE);
-                return 0;
-            }
             if (id == IDC_ED_SAVE && code == BN_CLICKED) { SaveEditor(ctx, false); return 0; }
             if (id == IDC_ED_CLOSE && code == BN_CLICKED) { CloseEditor(ctx); return 0; }
             if (id == IDM_ED_SAVE) { SaveEditor(ctx, false); return 0; }
             if (id == IDM_ED_CLOSE) { CloseEditor(ctx); return 0; }
-            if (id == IDM_ED_UNDO) { SendMessageW(ctx->edit, EM_UNDO, 0, 0); return 0; }
-            if (id == IDM_ED_REDO) { SendMessageW(ctx->edit, 0x0454, 0, 0); return 0; }
-            if (id == IDM_ED_CUT) { SendMessageW(ctx->edit, WM_CUT, 0, 0); return 0; }
-            if (id == IDM_ED_COPY) { SendMessageW(ctx->edit, WM_COPY, 0, 0); return 0; }
-            if (id == IDM_ED_PASTE) { SendMessageW(ctx->edit, WM_PASTE, 0, 0); return 0; }
-            if (id == IDM_ED_SELECTALL) { SendMessageW(ctx->edit, EM_SETSEL, 0, -1); return 0; }
+            if (id == IDM_ED_UNDO) { Sci(ctx->edit, SCI_UNDO); return 0; }
+            if (id == IDM_ED_REDO) { Sci(ctx->edit, SCI_REDO); return 0; }
+            if (id == IDM_ED_CUT) { Sci(ctx->edit, SCI_CUT); return 0; }
+            if (id == IDM_ED_COPY) { Sci(ctx->edit, SCI_COPY); return 0; }
+            if (id == IDM_ED_PASTE) { Sci(ctx->edit, SCI_PASTE); return 0; }
+            if (id == IDM_ED_SELECTALL) { Sci(ctx->edit, SCI_SELECTALL); return 0; }
             if (id == IDM_ED_FIND) { ShowFindBar(ctx); return 0; }
             if (id == IDM_ED_READONLY) {
                 ctx->readOnly = !ctx->readOnly;
-                SendMessageW(ctx->edit, EM_SETREADONLY, ctx->readOnly ? TRUE : FALSE, 0);
+                Sci(ctx->edit, SCI_SETREADONLY, ctx->readOnly ? 1 : 0, 0);
                 UpdateTitle(ctx);
                 UpdateStatus(ctx);
                 return 0;
@@ -1241,26 +1187,39 @@ static LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         }
         case WM_NOTIFY: {
             auto* nm = (NMHDR*)lParam;
-            if (ctx && nm && nm->hwndFrom == ctx->edit) {
-                if (nm->code == EN_SELCHANGE) UpdateStatus(ctx);
-                if (nm->code == EN_VSCROLL && ctx->gutter) InvalidateRect(ctx->gutter, nullptr, FALSE);
+            if (!ctx || !nm || nm->hwndFrom != ctx->edit) break;
+            if (nm->code == SCN_STYLENEEDED) {
+                if (!ctx->coloring) HighlightDocument(ctx);
+                return 0;
             }
-            break;
-        }
-        case WM_KEYDOWN:
-            if (ctx && wParam == 'S' && (GetKeyState(VK_CONTROL) & 0x8000)) {
-                SaveEditor(ctx, false);
+            if (nm->code == SCN_MODIFIED || nm->code == SCN_UPDATEUI) {
+                if (nm->code == SCN_MODIFIED) {
+                    auto* scn = (SCNotification*)lParam;
+                    if (scn->modificationType & (SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT)) {
+                        if (!ctx->coloring && !ctx->loading) {
+                            if (ctx->highlightTimer) KillTimer(hwnd, 1);
+                            ctx->highlightTimer = 1;
+                            SetTimer(hwnd, 1, 120, nullptr);
+                        }
+                    }
+                }
+                UpdateMarginWidth(ctx);
+                UpdateStatus(ctx);
+                UpdateTitle(ctx);
+                return 0;
+            }
+            if (nm->code == SCN_SAVEPOINTREACHED || nm->code == SCN_SAVEPOINTLEFT) {
+                UpdateTitle(ctx);
                 return 0;
             }
             break;
+        }
         case WM_CLOSE:
             CloseEditor(ctx);
             return 0;
         case WM_DESTROY:
             if (ctx) {
                 if (ctx->highlightTimer) KillTimer(hwnd, 1);
-                if (ctx->font) DeleteObject(ctx->font);
-                if (ctx->gutterFont) DeleteObject(ctx->gutterFont);
                 if (ctx->menu) DestroyMenu(ctx->menu);
                 delete ctx;
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -1283,10 +1242,6 @@ void ShowInternalEditor(HWND owner, const std::wstring& localPath, const std::ws
         wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
         wc.lpszClassName = kEditorClass;
         wc.hIcon = LoadIconW(g_hInst, MAKEINTRESOURCEW(101));
-        RegisterClassExW(&wc);
-        wc.lpfnWndProc = GutterWndProc;
-        wc.hbrBackground = nullptr;
-        wc.lpszClassName = kGutterClass;
         RegisterClassExW(&wc);
         registered = true;
     }

@@ -629,12 +629,13 @@ bool EnsureEmbeddedRuntime() {
 
 std::wstring GetEmbeddedLicenseText() {
     std::wstring out;
-    const int ids[] = {3004, 3005};
+    const int ids[] = {3004, 3005, 3006};
     const wchar_t* titles[] = {
         L"libssh2 license\n================\n",
         L"\nzlib license\n============\n",
+        L"\nScintilla license\n=================\n",
     };
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < 3; ++i) {
         const void* data = nullptr;
         DWORD size = 0;
         if (!LoadResourceBytes(ids[i], data, size)) continue;

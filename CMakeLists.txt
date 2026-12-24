@@ -38,11 +38,42 @@ set(KUBATERM_LIBSSH2_DLL "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libs/libssh2-1
 set(KUBATERM_ZLIB_DLL "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libs/zlib1.dll")
 set(KUBATERM_LICENSE_LIBSSH2 "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/LICENSE")
 set(KUBATERM_LICENSE_ZLIB "${CMAKE_CURRENT_SOURCE_DIR}/third_party/licenses/zlib-LICENSE.txt")
+set(KUBATERM_LICENSE_SCINTILLA "${CMAKE_CURRENT_SOURCE_DIR}/third_party/scintilla/License.txt")
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime_assets.rc.in"
     "${CMAKE_CURRENT_BINARY_DIR}/runtime_assets.rc"
     @ONLY
 )
+
+file(GLOB SCINTILLA_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/scintilla/src/*.cxx"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/scintilla/lexlib/*.cxx"
+)
+list(REMOVE_ITEM SCINTILLA_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/scintilla/src/Catalogue.cxx")
+add_library(scintilla STATIC
+    ${SCINTILLA_SOURCES}
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/scintilla/win32/HanjaDic.cxx"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/scintilla/win32/PlatWin.cxx"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/scintilla/win32/ScintillaWin.cxx"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/scintilla/win32/KubaCatalogueStub.cxx"
+)
+target_include_directories(scintilla PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/scintilla/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/scintilla/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/scintilla/lexlib"
+)
+target_compile_definitions(scintilla PRIVATE
+    UNICODE
+    _UNICODE
+    _CRT_SECURE_NO_WARNINGS
+    NOMINMAX
+    _WIN32_WINNT=0x0601
+    WINVER=0x0601
+)
+if(MSVC)
+    target_compile_options(scintilla PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/utf-8 /W0 /EHsc>)
+    set_target_properties(scintilla PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+endif()
 
 add_executable(KubaTerm WIN32 ${KUBATERM_SOURCES} "${CMAKE_CURRENT_BINARY_DIR}/runtime_assets.rc" "${CMAKE_CURRENT_BINARY_DIR}/version.rc")
 
@@ -77,11 +108,13 @@ if(MSVC)
 endif()
 
 target_link_libraries(KubaTerm PRIVATE
+    scintilla
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libssh2.lib"
     delayimp
     bcrypt
     user32
     gdi32
+    msimg32
     d2d1
     dwrite
     comctl32
