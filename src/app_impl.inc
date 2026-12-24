@@ -544,6 +544,13 @@ void App::Impl::OnSftpResult(SftpResult* r) {
         return nullptr;
     };
 
+    if (r->type == SftpResult::Type::Operation) {
+        auto djt = dragJobs_.find(r->jobId);
+        if (djt != dragJobs_.end()) {
+            if (r->ok) dragDone_[r->jobId] = djt->second;
+            dragJobs_.erase(djt);
+        }
+    }
     switch (r->type) {
         case SftpResult::Type::State: {
             if (r->ok) {
@@ -811,6 +818,58 @@ void App::Impl::DownloadFilesToClipboard(Session* s, const std::vector<std::stri
     s->sf.status = Tr(L"正在下载文件到剪贴板...", L"Downloading files for clipboard...");
     if (IsActive(s)) UpdateSftpPanelForActive();
     UpdateStatusBar();
+}
+
+bool App::Impl::PrepareDragFiles(Session* s, const std::vector<std::pair<std::string, bool>>& items, std::vector<std::wstring>& localPaths) {
+    localPaths.clear();
+    if (!s || !s->sftp || !s->sf.connected || items.empty()) return false;
+    wchar_t tmp[MAX_PATH];
+    DWORD n = GetTempPathW(MAX_PATH, tmp);
+    std::wstring base = (n > 0 && n < MAX_PATH) ? std::wstring(tmp) : ExeDir();
+    std::wstring dir = JoinPathW(base, L"KubaTerm_drag");
+    SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+    dragJobs_.clear();
+    dragDone_.clear();
+    dragOrder_.clear();
+    for (const auto& it : items) {
+        std::wstring name = Utf8ToWide(RemoteBaseName(it.first));
+        if (name.empty()) continue;
+        std::wstring local = JoinPathW(dir, name);
+        int jobId = it.second ? s->sftp->downloadDir(it.first, local)
+                              : s->sftp->download(it.first, local, 0);
+        s->sftpPending++;
+        s->sf.busy = true;
+        dragJobs_[jobId] = local;
+        dragOrder_.push_back(jobId);
+        AddTransferItem(s, jobId, it.second ? 2 : 1,
+                        std::wstring(Tr(L"拖拽下载 ", L"Drag download ")) + name,
+                        local, it.first, "", it.second);
+    }
+    if (dragJobs_.empty()) return false;
+    s->sf.status = Tr(L"正在准备拖拽文件...", L"Preparing files for drag...");
+    if (IsActive(s)) UpdateSftpPanelForActive();
+    UpdateStatusBar();
+    ULONGLONG start = GetTickCount64();
+    while (!dragJobs_.empty() && GetTickCount64() - start < 120000) {
+        MSG msg;
+        if (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        } else {
+            Sleep(10);
+        }
+    }
+    for (int jid : dragOrder_) {
+        auto it = dragDone_.find(jid);
+        if (it != dragDone_.end() && !it->second.empty()) localPaths.push_back(it->second);
+    }
+    if (!dragJobs_.empty()) {
+        if (s->sftp) s->sftp->cancel();
+    }
+    dragJobs_.clear();
+    dragDone_.clear();
+    dragOrder_.clear();
+    return !localPaths.empty();
 }
 
 void App::Impl::FinishClipboardIfReady() {

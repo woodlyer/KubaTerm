@@ -4,6 +4,7 @@
 #include <windowsx.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <ole2.h>
 
 static const wchar_t* kSftpPanelClass = L"KubaSftpPanel";
 
@@ -14,6 +15,101 @@ struct LocalFileEntry {
     uint64_t size = 0;
     FILETIME mtime{};
     bool hasMtime = false;
+};
+
+class SftpEnumFormat : public IEnumFORMATETC {
+    LONG ref_ = 1;
+    UINT idx_ = 0;
+public:
+    SftpEnumFormat() = default;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IEnumFORMATETC) { *ppv = static_cast<IEnumFORMATETC*>(this); AddRef(); return S_OK; }
+        *ppv = nullptr; return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&ref_); }
+    ULONG STDMETHODCALLTYPE Release() override { ULONG n = InterlockedDecrement(&ref_); if (n == 0) delete this; return n; }
+    HRESULT STDMETHODCALLTYPE Next(ULONG celt, FORMATETC* rgelt, ULONG* pceltFetched) override {
+        if (!rgelt) return E_INVALIDARG;
+        if (idx_ > 0 || celt == 0) { if (pceltFetched) *pceltFetched = 0; return S_FALSE; }
+        rgelt[0].cfFormat = CF_HDROP;
+        rgelt[0].ptd = nullptr;
+        rgelt[0].dwAspect = DVASPECT_CONTENT;
+        rgelt[0].lindex = -1;
+        rgelt[0].tymed = TYMED_HGLOBAL;
+        if (pceltFetched) *pceltFetched = 1;
+        idx_ = 1;
+        return celt == 1 ? S_OK : S_FALSE;
+    }
+    HRESULT STDMETHODCALLTYPE Skip(ULONG celt) override { idx_ += celt; return idx_ <= 1 ? S_OK : S_FALSE; }
+    HRESULT STDMETHODCALLTYPE Reset() override { idx_ = 0; return S_OK; }
+    HRESULT STDMETHODCALLTYPE Clone(IEnumFORMATETC** ppenum) override {
+        if (!ppenum) return E_POINTER;
+        auto* e = new SftpEnumFormat(); e->idx_ = idx_; *ppenum = e; return S_OK;
+    }
+};
+
+class SftpDropData : public IDataObject, public IDropSource {
+    LONG ref_ = 1;
+    std::vector<std::wstring> paths_;
+public:
+    explicit SftpDropData(const std::vector<std::wstring>& paths) : paths_(paths) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IDataObject) { *ppv = static_cast<IDataObject*>(this); AddRef(); return S_OK; }
+        if (riid == IID_IDropSource) { *ppv = static_cast<IDropSource*>(this); AddRef(); return S_OK; }
+        *ppv = nullptr; return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&ref_); }
+    ULONG STDMETHODCALLTYPE Release() override { ULONG n = InterlockedDecrement(&ref_); if (n == 0) delete this; return n; }
+
+    HRESULT STDMETHODCALLTYPE GetData(FORMATETC* fmt, STGMEDIUM* med) override {
+        if (!fmt || !med) return E_INVALIDARG;
+        if (fmt->cfFormat != CF_HDROP || !(fmt->tymed & TYMED_HGLOBAL)) return DV_E_FORMATETC;
+        size_t bytes = sizeof(DROPFILES) + sizeof(wchar_t);
+        for (const auto& p : paths_) bytes += (p.size() + 1) * sizeof(wchar_t);
+        HGLOBAL h = GlobalAlloc(GHND, bytes);
+        if (!h) return E_OUTOFMEMORY;
+        DROPFILES* df = (DROPFILES*)GlobalLock(h);
+        if (!df) { GlobalFree(h); return E_OUTOFMEMORY; }
+        df->pFiles = sizeof(DROPFILES);
+        df->fWide = TRUE;
+        wchar_t* dst = (wchar_t*)((BYTE*)df + sizeof(DROPFILES));
+        for (const auto& p : paths_) {
+            memcpy(dst, p.c_str(), (p.size() + 1) * sizeof(wchar_t));
+            dst += p.size() + 1;
+        }
+        *dst = 0;
+        GlobalUnlock(h);
+        med->tymed = TYMED_HGLOBAL;
+        med->hGlobal = h;
+        med->pUnkForRelease = nullptr;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetDataHere(FORMATETC*, STGMEDIUM*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE QueryGetData(FORMATETC* fmt) override {
+        if (!fmt) return E_INVALIDARG;
+        if (fmt->cfFormat == CF_HDROP && (fmt->tymed & TYMED_HGLOBAL) && fmt->dwAspect == DVASPECT_CONTENT) return S_OK;
+        return DV_E_FORMATETC;
+    }
+    HRESULT STDMETHODCALLTYPE GetCanonicalFormatEtc(FORMATETC*, FORMATETC*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetData(FORMATETC*, STGMEDIUM*, BOOL) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE EnumFormatEtc(DWORD dir, IEnumFORMATETC** ppenum) override {
+        if (!ppenum) return E_POINTER;
+        if (dir != DATADIR_GET) return E_NOTIMPL;
+        *ppenum = new SftpEnumFormat();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE DAdvise(FORMATETC*, DWORD, IAdviseSink*, DWORD*) override { return OLE_E_ADVISENOTSUPPORTED; }
+    HRESULT STDMETHODCALLTYPE DUnadvise(DWORD) override { return OLE_E_ADVISENOTSUPPORTED; }
+    HRESULT STDMETHODCALLTYPE EnumDAdvise(IEnumSTATDATA**) override { return OLE_E_ADVISENOTSUPPORTED; }
+
+    HRESULT STDMETHODCALLTYPE QueryContinueDrag(BOOL escapePressed, DWORD keyState) override {
+        if (escapePressed) return DRAGDROP_S_CANCEL;
+        if (!(keyState & MK_LBUTTON)) return DRAGDROP_S_DROP;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GiveFeedback(DWORD) override { return DRAGDROP_S_USEDEFAULTCURSORS; }
 };
 
 struct SftpPanel::Impl {
@@ -67,6 +163,9 @@ struct SftpPanel::Impl {
     bool showHidden_ = false;
     bool pausedUi_ = false;
     COLORREF bannerColor_ = RGB(40, 48, 60);
+    int dragStartX_ = -1;
+    int dragStartY_ = -1;
+    bool dragActive_ = false;
     bool queueVisible_ = true;
 
     SftpPanel* owner_ = nullptr;
@@ -428,6 +527,58 @@ LRESULT CALLBACK SftpPanel::Impl::PathEditSubclass(HWND hwnd, UINT msg, WPARAM w
 LRESULT CALLBACK SftpPanel::Impl::ListViewSubclass(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR ref) {
     auto* self = (Impl*)ref;
     if (self) {
+        if (msg == WM_LBUTTONDOWN) {
+            LRESULT r = DefSubclassProc(hwnd, msg, wParam, lParam);
+            POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            LVHITTESTINFO ht{};
+            ht.pt = pt;
+            int idx = ListView_HitTest(hwnd, &ht);
+            self->dragStartX_ = -1;
+            self->dragStartY_ = -1;
+            if (idx >= 0) {
+                LVITEMW it{};
+                it.mask = LVIF_PARAM;
+                it.iItem = idx;
+                if (SendMessageW(hwnd, LVM_GETITEMW, 0, (LPARAM)&it) && it.lParam != (LPARAM)-1) {
+                    self->dragStartX_ = pt.x;
+                    self->dragStartY_ = pt.y;
+                }
+            }
+            return r;
+        }
+        if (msg == WM_MOUSEMOVE) {
+            if (self->dragStartX_ >= 0 && !self->dragActive_ && (wParam & MK_LBUTTON)) {
+                int x = GET_X_LPARAM(lParam), y = GET_Y_LPARAM(lParam);
+                int dx = abs(x - self->dragStartX_), dy = abs(y - self->dragStartY_);
+                if (dx >= GetSystemMetrics(SM_CXDRAG) || dy >= GetSystemMetrics(SM_CYDRAG)) {
+                    self->dragStartX_ = -1;
+                    self->dragActive_ = true;
+                    auto sel = self->selectedEntries();
+                    std::vector<std::pair<std::string, bool>> items;
+                    for (auto& e : sel) items.push_back({RemoteJoin(self->path_, e.name), e.isDir});
+                    std::vector<std::wstring> locals;
+                    if (!items.empty() && self->owner_ && self->owner_->onPrepareDragFiles) {
+                        if (GetCapture() == hwnd) ReleaseCapture();
+                        if (self->owner_->onPrepareDragFiles(items, locals) && !locals.empty()) {
+                            SftpDropData* data = new SftpDropData(locals);
+                            DWORD effect = DROPEFFECT_NONE;
+                            DoDragDrop(static_cast<IDataObject*>(data), static_cast<IDropSource*>(data),
+                                       DROPEFFECT_COPY, &effect);
+                            data->Release();
+                        }
+                    }
+                    self->dragActive_ = false;
+                    return 0;
+                }
+            } else if (!(wParam & MK_LBUTTON)) {
+                self->dragStartX_ = -1;
+                self->dragStartY_ = -1;
+            }
+        }
+        if (msg == WM_LBUTTONUP) {
+            self->dragStartX_ = -1;
+            self->dragStartY_ = -1;
+        }
         if ((msg == WM_SYSKEYDOWN || msg == WM_KEYDOWN) && self->handleNavKey(msg, wParam)) {
             return 0;
         }
@@ -1333,6 +1484,7 @@ void SftpPanel::Impl::showRemoteContextMenu(int screenX, int screenY) {
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (sel.empty() ? MF_GRAYED : MF_ENABLED), 6, Tr(L"复制文件路径", L"Copy file path"));
     AppendMenuW(menu, MF_STRING | (sel.empty() ? MF_GRAYED : MF_ENABLED), 11, Tr(L"复制文件路径到终端", L"Copy file path to terminal"));
+    AppendMenuW(menu, MF_STRING | (hasFiles ? MF_ENABLED : MF_GRAYED), 14, Tr(L"下载并复制到剪贴板", L"Download && copy to clipboard"));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (sel.size() == 1 ? MF_ENABLED : MF_GRAYED), 5, Tr(L"属性/权限...", L"Properties / Permissions..."));
     AppendMenuW(menu, MF_STRING | (showHidden_ ? MF_CHECKED : MF_UNCHECKED), 8, Tr(L"显示隐藏文件", L"Show hidden files"));
@@ -1375,6 +1527,8 @@ void SftpPanel::Impl::showRemoteContextMenu(int screenX, int screenY) {
             if (owner_ && owner_->onCopyPathToTerminal) owner_->onCopyPathToTerminal(remote);
         }
     } else if (cmd == 7) {
+        doDownloadSelected();
+    } else if (cmd == 14) {
         doCopyFilesToClipboard();
     } else if (cmd == 8) {
         showHidden_ = !showHidden_;

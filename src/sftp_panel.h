@@ -52,6 +52,7 @@ public:
     std::function<void()> onPauseToggle;
     std::function<void(const std::string& path, uint32_t perms)> onSetPermissions;
     std::function<void(const std::vector<std::string>& remotes)> onCopyFilesToClipboard;
+    std::function<bool(const std::vector<std::pair<std::string, bool>>& items, std::vector<std::wstring>& localPaths)> onPrepareDragFiles;
 
 private:
     struct Impl;

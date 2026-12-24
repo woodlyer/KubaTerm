@@ -128,6 +128,9 @@ struct App::Impl {
     struct ClipboardDl { int sessionId = 0; std::wstring local; };
     std::map<int, ClipboardDl> clipDownloads_;
     std::vector<std::wstring> clipDone_;
+    std::map<int, std::wstring> dragJobs_;
+    std::map<int, std::wstring> dragDone_;
+    std::vector<int> dragOrder_;
     bool broadcast_ = false;
     bool promptActive_ = false;
 
@@ -206,6 +209,7 @@ struct App::Impl {
     void CheckEditWatches();
     void DownloadFilesToClipboard(Session* s, const std::vector<std::string>& remotes);
     void FinishClipboardIfReady();
+    bool PrepareDragFiles(Session* s, const std::vector<std::pair<std::string, bool>>& items, std::vector<std::wstring>& localPaths);
     void OnTabLButtonDown(int x, int y);
     void OnTabMouseMove(int x, int y);
     void OnTabLButtonUp(int x, int y);
@@ -1807,6 +1811,10 @@ void App::Impl::SetupSftpCallbacks() {
     sftpPanel_->onCopyFilesToClipboard = [this](const std::vector<std::string>& remotes) {
         Session* s = ActiveSession();
         DownloadFilesToClipboard(s, remotes);
+    };
+    sftpPanel_->onPrepareDragFiles = [this](const std::vector<std::pair<std::string, bool>>& items, std::vector<std::wstring>& localPaths) {
+        Session* s = ActiveSession();
+        return PrepareDragFiles(s, items, localPaths);
     };
 }
 

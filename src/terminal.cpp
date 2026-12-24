@@ -285,6 +285,7 @@ struct Terminal::Impl {
     bool sendGhosttyKey(gvt::Key key, uint16_t mods, uint32_t unshiftedCp, const std::string& utf8, int action);
     bool sendGhosttyMouse(int action, int button, int x, int y, bool anyPressed);
     void updateSelectionGesture(int phase, int x, int y);
+    void shiftSelectionRows(int delta);
     bool isImeComposing();
     void updateImePos();
     void copySelectionToClipboard();
@@ -944,6 +945,24 @@ void Terminal::Impl::updateSelectionGesture(int phase, int x, int y) {
 // ===========================================================================
 // IME / Clipboard / Search / Context Menu
 // ===========================================================================
+void Terminal::Impl::shiftSelectionRows(int delta) {
+    if (!term_ || !vt_ || delta == 0) return;
+    gvt::Selection sel{};
+    if (vt_->terminal_get(term_, gvt::TerminalDataSelection, &sel) != gvt::Success) return;
+    int rows = std::max(1, rows_);
+    int sy = (int)sel.start.y + delta;
+    int ey = (int)sel.end.y + delta;
+    if (sy >= rows && ey >= rows) {
+        vt_->terminal_set(term_, gvt::TerminalOptSelection, nullptr);
+        invalidateAll();
+        return;
+    }
+    sel.start.y = (uint16_t)std::max(0, std::min(rows - 1, sy));
+    sel.end.y = (uint16_t)std::max(0, std::min(rows - 1, ey));
+    vt_->terminal_set(term_, gvt::TerminalOptSelection, &sel);
+    invalidateAll();
+}
+
 bool Terminal::Impl::isImeComposing() {
     if (imeComposing_ || !imeComp_.empty()) return true;
     if (!hwnd_) return false;
@@ -1429,6 +1448,10 @@ LRESULT Terminal::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 // Alternate-screen scroll emulation (vim/less/man without mouse=a): send Up/Down arrows
                 gvt::Key arrow = (delta > 0) ? gvt::KeyArrowUp : gvt::KeyArrowDown;
                 int lines = count * 3;
+                // Scrolling backward (wheel up) moves content down; libghostty-vt only advances
+                // selection refs on forward line scrolling, so shift them here to keep the
+                // selected region attached to its lines while paging in less/vim.
+                if (delta > 0 && hasSelection()) shiftSelectionRows(lines);
                 for (int i = 0; i < lines; ++i) {
                     sendGhosttyKey(arrow, 0, 0, "", gvt::KeyActionPress);
                 }
