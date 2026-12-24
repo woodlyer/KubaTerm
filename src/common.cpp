@@ -300,16 +300,16 @@ std::wstring ExeDir() {
 std::wstring GetAppDataDir() {
     wchar_t* p = nullptr;
     std::wstring dir;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &p)) && p) {
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &p)) && p) {
         dir = p;
         CoTaskMemFree(p);
     } else {
         wchar_t buf[MAX_PATH];
-        DWORD n = GetEnvironmentVariableW(L"APPDATA", buf, MAX_PATH);
+        DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH);
         dir = n > 0 ? std::wstring(buf, n) : ExeDir();
     }
-    dir += L"\\KubaTerm";
-    CreateDirectoryW(dir.c_str(), nullptr);
+    dir = JoinPathW(dir, L"KubaTerm");
+    SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
     return dir;
 }
 
@@ -583,17 +583,7 @@ bool EnsureEmbeddedRuntime() {
         {3003, L"zlib1.dll"},
     };
 
-    wchar_t baseBuf[MAX_PATH] = {0};
-    std::wstring base;
-    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", baseBuf, MAX_PATH);
-    if (n > 0 && n < MAX_PATH) {
-        base = std::wstring(baseBuf, n);
-    } else {
-        wchar_t tmp[MAX_PATH] = {0};
-        DWORD tn = GetTempPathW(MAX_PATH, tmp);
-        base = (tn > 0 && tn < MAX_PATH) ? std::wstring(tmp, tn) : ExeDir();
-    }
-    std::wstring dir = JoinPathW(JoinPathW(base, L"KubaTerm"), L"runtime\\1.0.0");
+    std::wstring dir = JoinPathW(JoinPathW(GetAppDataDir(), L"runtime"), L"1.0.0");
 
     SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
     bool ok = true;

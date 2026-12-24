@@ -81,7 +81,7 @@ KubaTerm 是一个轻量级 Windows 原生桌面 SSH 终端与 SFTP 客户端，
 - 设置中心：字体、字号、回滚行数、默认退格模式、配色主题、界面语言（简体中文 / English）、默认日志开关与日志目录、自动显示 SFTP、选择即复制（默认开启）、右键粘贴（默认开启，Shift+右键仍可打开菜单）、退出确认。
 - 界面中文本地化：默认简体中文界面，可在设置中心一键切换 English；菜单、会话管理器、设置、SFTP 面板、状态栏和弹窗均支持中英文。
 - 状态栏：连接状态、终端尺寸/UTF-8、当前退格模式、SFTP/传输状态。
-- 配置文件：`KubaTerm.ini`（与 `KubaTerm.exe` 同目录，首次启动自动生成）
+- 配置文件：`KubaTerm.ini`（与 `KubaTerm.exe` 同目录，首次启动自动生成）；运行库缓存、剪贴板/拖拽/编辑临时文件统一放在 `%LOCALAPPDATA%\KubaTerm\`（`runtime\`、`clip\`、`drag\`、`edit\`、`temp\`）。
 - 运行日志：`KubaTerm.log`（与 `KubaTerm.exe` 同目录）
 
 ## 2. 运行
@@ -140,7 +140,7 @@ cd /d D:\tmp\KubaTerm
 build.bat
 ```
 
-版本号保存在根目录 `VERSION` 文件（格式 `主.次.修订`）。每次运行 `build.bat` 会自动把修订号加一，并将版本写入标题栏、关于窗口和 exe 属性（产品名称 `KubaTerm`、产品版本、版权 `KubaTerm.com`）。当前版本：`1.0.30`。
+版本号保存在根目录 `VERSION` 文件（格式 `主.次.修订`）。每次运行 `build.bat` 会自动把修订号加一，并将版本写入标题栏、关于窗口和 exe 属性（产品名称 `KubaTerm`、产品版本、版权 `KubaTerm.com`）。当前版本：`1.0.31`。
 
 或直接使用 CMake：
 

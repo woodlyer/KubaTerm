@@ -1543,10 +1543,7 @@ void App::Impl::ClearDoneTransfers(Session* s) {
 }
 
 std::wstring App::Impl::BuildEditTempPath(int sessionId, const std::wstring& name) {
-    wchar_t tmp[MAX_PATH];
-    DWORD n = GetTempPathW(MAX_PATH, tmp);
-    std::wstring base = (n > 0 && n < MAX_PATH) ? std::wstring(tmp) : ExeDir();
-    std::wstring dir = JoinPathW(JoinPathW(base, L"KubaTerm_edit"), std::to_wstring(sessionId));
+    std::wstring dir = JoinPathW(JoinPathW(GetAppDataDir(), L"edit"), std::to_wstring(sessionId));
     SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
     return JoinPathW(dir, name);
 }

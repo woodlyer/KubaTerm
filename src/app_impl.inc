@@ -798,10 +798,7 @@ void App::Impl::UpdateSavedMenu() {
 
 void App::Impl::DownloadFilesToClipboard(Session* s, const std::vector<std::string>& remotes) {
     if (!s || !s->sftp || !s->sf.connected || remotes.empty()) return;
-    wchar_t tmp[MAX_PATH];
-    DWORD n = GetTempPathW(MAX_PATH, tmp);
-    std::wstring base = (n > 0 && n < MAX_PATH) ? std::wstring(tmp) : ExeDir();
-    std::wstring dir = JoinPathW(base, L"KubaTerm_clip");
+    std::wstring dir = JoinPathW(GetAppDataDir(), L"clip");
     SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
     clipDone_.clear();
     for (const auto& remote : remotes) {
@@ -823,10 +820,7 @@ void App::Impl::DownloadFilesToClipboard(Session* s, const std::vector<std::stri
 bool App::Impl::PrepareDragFiles(Session* s, const std::vector<std::pair<std::string, bool>>& items, std::vector<std::wstring>& localPaths) {
     localPaths.clear();
     if (!s || !s->sftp || !s->sf.connected || items.empty()) return false;
-    wchar_t tmp[MAX_PATH];
-    DWORD n = GetTempPathW(MAX_PATH, tmp);
-    std::wstring base = (n > 0 && n < MAX_PATH) ? std::wstring(tmp) : ExeDir();
-    std::wstring dir = JoinPathW(base, L"KubaTerm_drag");
+    std::wstring dir = JoinPathW(GetAppDataDir(), L"drag");
     SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
     dragJobs_.clear();
     dragDone_.clear();

@@ -1,4 +1,5 @@
 #include "ssh_client.h"
+#include <shlobj.h>
 #include <cstdlib>
 #include <cstring>
 
@@ -404,12 +405,11 @@ static bool ConvertOpenSshKeyToPem(const std::string& keyfile, const std::string
         err = "OpenSSH private key format detected, but ssh-keygen.exe was not found to convert it to PEM";
         return false;
     }
-    wchar_t tmpDir[MAX_PATH];
-    DWORD n = GetTempPathW(MAX_PATH, tmpDir);
-    if (n == 0 || n >= MAX_PATH) { err = "GetTempPath failed"; return false; }
-    wchar_t tmpFile[MAX_PATH];
-    swprintf(tmpFile, MAX_PATH, L"%lsKubaTerm_key_%lu_%llu.pem", tmpDir,
-             (unsigned long)GetCurrentProcessId(), (unsigned long long)GetTickCount64());
+    std::wstring tempDir = JoinPathW(GetAppDataDir(), L"temp");
+    SHCreateDirectoryExW(nullptr, tempDir.c_str(), nullptr);
+    std::wstring keyTmp = tempDir + L"\\KubaTerm_key_" + std::to_wstring(GetCurrentProcessId()) + L"_" +
+                          std::to_wstring(GetTickCount64()) + L".pem";
+    const wchar_t* tmpFile = keyTmp.c_str();
     std::wstring wkey = Utf8ToWide(keyfile);
     if (!CopyFileW(wkey.c_str(), tmpFile, FALSE)) {
         err = "Cannot copy key file for conversion";
