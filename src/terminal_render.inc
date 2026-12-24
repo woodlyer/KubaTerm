@@ -114,12 +114,34 @@ bool Terminal::Impl::ensureRenderTarget() {
     return true;
 }
 
+void Terminal::Impl::clearGlyphLayouts() {
+    for (auto& kv : glyphLayouts_) {
+        if (kv.second) kv.second->Release();
+    }
+    glyphLayouts_.clear();
+}
+
 void Terminal::Impl::deleteFonts() {
+    clearGlyphLayouts();
     SafeRelease(fmtNormal_);
     SafeRelease(fmtBold_);
     SafeRelease(fmtItalic_);
     SafeRelease(fmtCjkNormal_);
     SafeRelease(fmtCjkBold_);
+}
+
+IDWriteTextLayout* Terminal::Impl::getGlyphLayout(wchar_t ch, IDWriteTextFormat* fmt) {
+    if (!fmt) return nullptr;
+    uint64_t key = ((uint64_t)(uintptr_t)fmt * 1315423911ULL) ^ (uint64_t)(uint16_t)ch;
+    auto it = glyphLayouts_.find(key);
+    if (it != glyphLayouts_.end()) return it->second;
+    IDWriteFactory* dw = GetDWriteFactory();
+    if (!dw) return nullptr;
+    IDWriteTextLayout* layout = nullptr;
+    if (FAILED(dw->CreateTextLayout(&ch, 1, fmt, (float)(cellW_ + 2), (float)std::max(8, cellH_), &layout)) || !layout)
+        return nullptr;
+    glyphLayouts_[key] = layout;
+    return layout;
 }
 
 void Terminal::Impl::loadFonts() {
@@ -381,8 +403,10 @@ void Terminal::Impl::paint(const RECT& rc) {
             col = col2;
         }
 
-        // 2) Batched narrow text runs + crisp YaHei wide glyphs
+        // 2) Draw each cell at its exact fixed grid position so selection/reverse/color
+        //    changes never alter run splitting and glyph advances (no width jitter).
         col = 0;
+        uint32_t lastBrushColor = 0xFFFFFFFFu;
         while (col < c) {
             const DrawCell& dc = lineBuf_[(size_t)col];
             if ((dc.flags & gvt::StyleFlagInvisible) || dc.textLen == 0 ||
@@ -390,75 +414,48 @@ void Terminal::Impl::paint(const RECT& rc) {
                 ++col;
                 continue;
             }
-
-            // Can we batch consecutive narrow ASCII/BMP monospace cells with identical style?
-            bool batchable = (dc.width == 1 && dc.textLen == 1 && dc.firstCp < 0x2E80 && !IsCjkCodepoint(dc.firstCp));
-            if (batchable) {
-                uint32_t runFg = dc.fg;
-                uint16_t runStyle = dc.flags & (gvt::StyleFlagBold | gvt::StyleFlagItalic);
-                int startCol = col;
-                runText.clear();
-                while (col < c) {
-                    const DrawCell& cur = lineBuf_[(size_t)col];
-                    if (cur.flags & gvt::StyleFlagInvisible) break;
-                    if (cur.textLen == 0) {
-                        // Allow spaces inside a run to keep runs long
-                        runText.push_back(L' ');
-                        ++col;
-                        continue;
+            bool narrow = (dc.width == 1 && dc.textLen == 1 && dc.firstCp < 0x2E80 && !IsCjkCodepoint(dc.firstCp));
+            if (narrow) {
+                IDWriteTextFormat* fmt = (dc.flags & gvt::StyleFlagBold) ? fmtBold_
+                                       : (dc.flags & gvt::StyleFlagItalic) ? fmtItalic_
+                                                                           : fmtNormal_;
+                IDWriteTextLayout* layout = getGlyphLayout(dc.text[0], fmt);
+                if (layout) {
+                    if (dc.fg != lastBrushColor) {
+                        brush_->SetColor(ColorFromU32(dc.fg));
+                        lastBrushColor = dc.fg;
                     }
-                    if (cur.textLen == 1 && cur.firstCp == ' ') {
-                        runText.push_back(L' ');
-                        ++col;
-                        continue;
-                    }
-                    bool ok = (cur.width == 1 && cur.textLen == 1 &&
-                               cur.firstCp < 0x2E80 && !IsCjkCodepoint(cur.firstCp) &&
-                               cur.fg == runFg &&
-                               (cur.flags & (gvt::StyleFlagBold | gvt::StyleFlagItalic)) == runStyle);
-                    if (!ok) break;
-                    runText.push_back(cur.text[0]);
-                    ++col;
-                }
-                while (!runText.empty() && runText.back() == L' ') runText.pop_back();
-                if (!runText.empty()) {
-                    IDWriteTextFormat* fmt = (runStyle & gvt::StyleFlagBold) ? fmtBold_
-                                           : (runStyle & gvt::StyleFlagItalic) ? fmtItalic_
-                                                                               : fmtNormal_;
-                    if (fmt) {
-                        brush_->SetColor(ColorFromU32(runFg));
-                        float x0 = (float)(padX_ + startCol * cellW_);
-                        float x1 = x0 + (float)((int)runText.size() * cellW_ + cellW_);
-                        rt_->DrawText(runText.c_str(), (UINT32)runText.size(), fmt,
-                                      D2D1::RectF(x0, y, x1, yBot), brush_,
-                                      D2D1_DRAW_TEXT_OPTIONS_NONE);
-                    }
-                }
-            } else {
-                // Single cell (CJK wide char, emoji, symbol, or combining cluster)
-                bool useCjk = (dc.width == 2 || IsCjkCodepoint(dc.firstCp));
-                IDWriteTextFormat* fmt = nullptr;
-                if (useCjk) {
-                    fmt = (dc.flags & gvt::StyleFlagBold) ? fmtCjkBold_ : fmtCjkNormal_;
-                } else {
-                    fmt = (dc.flags & gvt::StyleFlagBold) ? fmtBold_
-                        : (dc.flags & gvt::StyleFlagItalic) ? fmtItalic_
-                                                            : fmtNormal_;
-                }
-                if (!fmt) fmt = fmtNormal_;
-                if (fmt) {
-                    brush_->SetColor(ColorFromU32(dc.fg));
                     float x0 = (float)(padX_ + col * cellW_);
-                    float spanW = (float)(dc.width * cellW_);
-                    DWRITE_TEXT_ALIGNMENT prevAlign = fmt->GetTextAlignment();
-                    if (dc.width == 2) fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                    rt_->DrawText(dc.text, (UINT32)dc.textLen, fmt,
-                                  D2D1::RectF(x0, y, x0 + spanW, yBot), brush_,
-                                  D2D1_DRAW_TEXT_OPTIONS_NONE);
-                    if (dc.width == 2) fmt->SetTextAlignment(prevAlign);
+                    rt_->DrawTextLayout(D2D1::Point2F(x0, y), layout, brush_, D2D1_DRAW_TEXT_OPTIONS_NONE);
                 }
                 ++col;
+                continue;
             }
+            bool useCjk = (dc.width == 2 || IsCjkCodepoint(dc.firstCp));
+            IDWriteTextFormat* fmt = nullptr;
+            if (useCjk) {
+                fmt = (dc.flags & gvt::StyleFlagBold) ? fmtCjkBold_ : fmtCjkNormal_;
+            } else {
+                fmt = (dc.flags & gvt::StyleFlagBold) ? fmtBold_
+                    : (dc.flags & gvt::StyleFlagItalic) ? fmtItalic_
+                                                        : fmtNormal_;
+            }
+            if (!fmt) fmt = fmtNormal_;
+            if (fmt) {
+                if (dc.fg != lastBrushColor) {
+                    brush_->SetColor(ColorFromU32(dc.fg));
+                    lastBrushColor = dc.fg;
+                }
+                float x0 = (float)(padX_ + col * cellW_);
+                float spanW = (float)(dc.width * cellW_);
+                DWRITE_TEXT_ALIGNMENT prevAlign = fmt->GetTextAlignment();
+                if (dc.width == 2) fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                rt_->DrawText(dc.text, (UINT32)dc.textLen, fmt,
+                              D2D1::RectF(x0, y, x0 + spanW, yBot), brush_,
+                              D2D1_DRAW_TEXT_OPTIONS_NONE);
+                if (dc.width == 2) fmt->SetTextAlignment(prevAlign);
+            }
+            ++col;
         }
 
         // 3) Underlines & strikethrough

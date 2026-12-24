@@ -173,6 +173,7 @@ struct Terminal::Impl {
     IDWriteTextFormat* fmtItalic_ = nullptr;
     IDWriteTextFormat* fmtCjkNormal_ = nullptr;
     IDWriteTextFormat* fmtCjkBold_ = nullptr;
+    std::unordered_map<uint64_t, IDWriteTextLayout*> glyphLayouts_;
     LOGFONTW primaryLf_{};
     int cellW_ = 8;
     int cellH_ = 18;
@@ -254,6 +255,8 @@ struct Terminal::Impl {
     void discardRenderTarget();
     void loadFonts();
     void deleteFonts();
+    void clearGlyphLayouts();
+    IDWriteTextLayout* getGlyphLayout(wchar_t ch, IDWriteTextFormat* fmt);
     static int cpToWide(uint32_t cp, wchar_t* out);
     void drawComposition(const RECT& rc);
     void paint(const RECT& rc);
