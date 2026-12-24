@@ -525,6 +525,16 @@ static bool AskPasswordInTerminal(HWND notify, int sessionId, int kind,
     return true;
 }
 
+static void AskSavePassword(HWND notify, int sessionId, int kind, const std::string& password) {
+    if (!notify || password.empty()) return;
+    PasswordSavePrompt p;
+    p.sessionId = sessionId;
+    p.kind = kind;
+    p.password = Utf8ToWide(password);
+    p.save = false;
+    SendMessageW(notify, WM_APP_PASSWORD_SAVE, 0, (LPARAM)&p);
+}
+
 bool SshTransport::verifyHostKey(const SshParams& p, HWND notify, std::string& err) {
     return VerifyHostKeyFor(sess, Utf8ToWide(p.host), p.port, p.knownFp, notify, err);
 }
@@ -826,6 +836,7 @@ bool SshTransport::connectJump(const SshParams& p, HWND notify, int& localPort, 
     std::string aerr;
     std::string jmethods;
     bool jok = AuthenticateSession(jsess, ja, aerr, &jmethods);
+    bool jumpPrompted = false;
     bool jumpPasswordOffered = jmethods.find("password") != std::string::npos ||
                                jmethods.find("keyboard-interactive") != std::string::npos;
     if (!jok && jumpPasswordOffered) {
@@ -838,6 +849,7 @@ bool SshTransport::connectJump(const SshParams& p, HWND notify, int& localPort, 
                 aerr = "Password input cancelled";
                 break;
             }
+            jumpPrompted = true;
             ja.password = WideToUtf8(value);
             if (AuthenticateSession(jsess, ja, aerr, &jmethods)) jok = true;
             else if (jmethods.find("password") == std::string::npos &&
@@ -850,6 +862,7 @@ bool SshTransport::connectJump(const SshParams& p, HWND notify, int& localPort, 
         closesocket(js);
         return false;
     }
+    if (jumpPrompted) AskSavePassword(notify, p.sessionId, 1, ja.password);
     LIBSSH2_CHANNEL* ch = libssh2_channel_direct_tcpip_ex(jsess, p.host.c_str(), p.port, "127.0.0.1", 0);
     if (!ch) {
         err = "Jump host cannot reach " + p.host + ":" + std::to_string(p.port) + ": " + SessionError(jsess);
@@ -943,6 +956,7 @@ bool SshTransport::connect(const SshParams& p, HWND notify, std::string& err) {
     }
     SshParams eff = p;
     std::string methods;
+    bool targetPrompted = false;
     if (!authenticate(eff, err, &methods)) {
         bool passwordOffered = methods.find("password") != std::string::npos ||
                                methods.find("keyboard-interactive") != std::string::npos;
@@ -957,6 +971,7 @@ bool SshTransport::connect(const SshParams& p, HWND notify, std::string& err) {
                     err = "Password input cancelled";
                     break;
                 }
+                targetPrompted = true;
                 eff.password = WideToUtf8(value);
                 if (authenticate(eff, err, &methods)) ok = true;
                 else if (methods.find("password") == std::string::npos &&
@@ -968,6 +983,7 @@ bool SshTransport::connect(const SshParams& p, HWND notify, std::string& err) {
             return false;
         }
     }
+    if (targetPrompted) AskSavePassword(notify, eff.sessionId, 0, eff.password);
     return true;
 }
 

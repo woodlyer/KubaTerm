@@ -190,6 +190,7 @@ struct App::Impl {
     void OnShellState(ShellStateMsg* msg);
     void OnShellData(ShellDataMsg* msg);
     void OnPasswordPrompt(PasswordPrompt* p);
+    void OnSavePasswordPrompt(PasswordSavePrompt* p);
     void OnSftpResult(SftpResult* r);
     void OnHostKeyPrompt(HostKeyPrompt* p);
     void OnConflictPrompt(SftpConflictPrompt* p);

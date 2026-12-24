@@ -79,6 +79,7 @@ std::string FormatLastError(unsigned long code);
 #define WM_APP_HOSTKEY_PROMPT  (WM_APP + 13)
 #define WM_APP_SFTP_CONFLICT   (WM_APP + 14)
 #define WM_APP_PASSWORD_PROMPT (WM_APP + 15)
+#define WM_APP_PASSWORD_SAVE   (WM_APP + 16)
 
 // Dialog helpers
 std::wstring PickOpenFile(HWND owner, bool multi, std::vector<std::wstring>* files);
@@ -131,4 +132,11 @@ struct PasswordPrompt {
     std::wstring prompt;
     std::wstring value;
     bool accepted = false;
+};
+
+struct PasswordSavePrompt {
+    int sessionId = 0;
+    int kind = 0; // 0 = target password, 1 = jump-host password
+    std::wstring password;
+    bool save = false;
 };

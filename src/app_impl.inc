@@ -424,6 +424,55 @@ void App::Impl::OnPasswordPrompt(PasswordPrompt* p) {
     if (IsActive(s)) FocusActive();
 }
 
+void App::Impl::OnSavePasswordPrompt(PasswordSavePrompt* p) {
+    if (!p) return;
+    Session* s = FindSession(p->sessionId);
+    if (!s) { p->save = false; return; }
+    // Always keep the verified password in this session's memory so SFTP/reconnect
+    // do not prompt again; persist it only when the user confirms.
+    if (p->kind == 0) s->cfg.password = p->password;
+    else if (p->kind == 1) s->cfg.jumpPassword = p->password;
+
+    std::wstring msg = p->kind == 1
+        ? Tr(L"跳板机认证成功，是否保存该密码？", L"Jump host authentication succeeded. Save this password?")
+        : Tr(L"密码验证成功，是否保存该密码？", L"Authentication succeeded. Save this password?");
+    int r = MessageBoxW(hwnd_, msg.c_str(), L"KubaTerm", MB_YESNO | MB_ICONQUESTION);
+    if (r != IDYES) {
+        p->save = false;
+        return;
+    }
+    p->save = true;
+    s->cfg.saveSecrets = true;
+
+    SessionConfig* matched = nullptr;
+    for (auto& sc : config.sessions) {
+        if (ToLowerW(sc.host) == ToLowerW(s->cfg.host) && sc.port == s->cfg.port &&
+            ToLowerW(sc.username) == ToLowerW(s->cfg.username)) {
+            if (selectedSavedIdx_ >= 0 && selectedSavedIdx_ < (int)config.sessions.size() &&
+                &config.sessions[(size_t)selectedSavedIdx_] == &sc) {
+                matched = &sc;
+                break;
+            }
+            if (!matched) matched = &sc;
+        }
+    }
+    if (matched) {
+        SessionConfig keep = *matched;
+        keep.password = s->cfg.password;
+        keep.jumpPassword = s->cfg.jumpPassword;
+        keep.saveSecrets = true;
+        *matched = keep;
+    } else {
+        SessionConfig sc = s->cfg;
+        sc.saveSecrets = true;
+        if (sc.name.empty()) sc.name = sc.username + L"@" + sc.host;
+        config.sessions.push_back(sc);
+    }
+    config.save();
+    RefreshSidebar();
+    UpdateSavedMenu();
+}
+
 void App::Impl::OnShellState(ShellStateMsg* msg) {
     Session* s = FindSession(msg->sessionId);
     if (!s || !s->shell) return;
@@ -1067,6 +1116,11 @@ LRESULT App::Impl::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         case WM_APP_PASSWORD_PROMPT: {
             auto* p = (PasswordPrompt*)lParam;
             if (p) OnPasswordPrompt(p);
+            return 0;
+        }
+        case WM_APP_PASSWORD_SAVE: {
+            auto* p = (PasswordSavePrompt*)lParam;
+            if (p) OnSavePasswordPrompt(p);
             return 0;
         }
         case WM_TIMER: {

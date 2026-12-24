@@ -36,7 +36,7 @@ KubaTerm 是一个轻量级 Windows 原生桌面 SSH 终端与 SFTP 客户端，
   - 完整 xterm/SGR 鼠标上报与焦点事件（按住 Shift 可临时切回本地选择）。
   - Per-Monitor DPI 高分屏自适应；字体名/字号可配置（默认 `Consolas` + `SimHei` 中文回退）。
 - **SSH 协议（`libssh2`）**：
-  - 密码、keyboard-interactive、公钥认证、ssh-agent 认证（Pageant / OpenSSH ssh-agent）；未保存密码时在终端内以掩码方式输入（支持重试和取消）。
+  - 密码、keyboard-interactive、公钥认证、ssh-agent 认证（Pageant / OpenSSH ssh-agent）；未保存密码时在终端内以掩码方式输入（支持重试和取消）；认证成功后询问是否保存密码（跳板机密码同样询问），确认后更新/保存对应会话（DPAPI 或主密码加密）。
   - 支持加密私钥和通行短语；支持 RSA/ECDSA PEM 私钥与 OpenSSH 格式私钥。
   - 主机密钥 SHA256 指纹校验（新主机确认、密钥变更警告），保存在本地配置中。
   - **SSH 跳板（Jump Host / Bastion）**：支持经跳板机转发到目标主机，跳板支持密码、公钥（PEM / OpenSSH 格式自动转换）和 SSH agent 认证；跳板主机密钥同样做指纹校验。终端与 SFTP 均自动复用跳板链路。
@@ -137,7 +137,7 @@ cd /d D:\tmp\KubaTerm
 build.bat
 ```
 
-版本号保存在根目录 `VERSION` 文件（格式 `主.次.修订`）。每次运行 `build.bat` 会自动把修订号加一，并将版本写入标题栏、关于窗口和 exe 属性（产品名称 `KubaTerm`、产品版本、版权 `KubaTerm.com`）。当前版本：`1.0.17`。
+版本号保存在根目录 `VERSION` 文件（格式 `主.次.修订`）。每次运行 `build.bat` 会自动把修订号加一，并将版本写入标题栏、关于窗口和 exe 属性（产品名称 `KubaTerm`、产品版本、版权 `KubaTerm.com`）。当前版本：`1.0.18`。
 
 或直接使用 CMake：
 
