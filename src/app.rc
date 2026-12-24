@@ -254,25 +254,27 @@ BEGIN
     PUSHBUTTON "Cancel", IDCANCEL, 186, 70, 50, 14
 END
 
-IDD_HIGHLIGHTS DIALOGEX 0, 0, 420, 330
+IDD_HIGHLIGHTS DIALOGEX 0, 0, 420, 340
 STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "KubaTerm - Output Highlight Rules"
 FONT 9, "MS Shell Dlg"
 BEGIN
     AUTOCHECKBOX "Enable output highlighting", IDC_HL_ENABLED, 12, 10, 180, 12
-    LISTBOX IDC_HL_LIST, 12, 30, 200, 250, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP
-    LTEXT "Match text / regex:", -1, 224, 32, 120, 10
-    EDITTEXT IDC_HL_PATTERN, 224, 44, 184, 14, ES_AUTOHSCROLL
-    LTEXT "Foreground:", -1, 224, 68, 56, 10
-    EDITTEXT IDC_HL_FG, 224, 80, 70, 14, ES_AUTOHSCROLL
-    LTEXT "Background (optional):", -1, 302, 68, 82, 10
-    EDITTEXT IDC_HL_BG, 302, 80, 70, 14, ES_AUTOHSCROLL
-    AUTOCHECKBOX "Case sensitive", IDC_HL_CASE, 224, 104, 86, 12
-    AUTOCHECKBOX "Underline", IDC_HL_UNDERLINE, 314, 104, 76, 12
-    PUSHBUTTON "Add / Update", IDC_HL_ADD, 224, 126, 184, 16
-    PUSHBUTTON "Delete", IDC_HL_DELETE, 224, 148, 88, 16
-    PUSHBUTTON "Add presets", IDC_HL_PRESETS, 320, 148, 88, 16
-    LTEXT "Colors are #RRGGBB (e.g. #FF6060). Patterns use regular expressions; leave background empty for none.", -1, 224, 176, 184, 50
-    DEFPUSHBUTTON "OK", IDOK, 300, 300, 50, 14
-    PUSHBUTTON "Cancel", IDCANCEL, 356, 300, 52, 14
+    LISTBOX IDC_HL_LIST, 12, 30, 200, 260, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP
+    LTEXT "Built-in syntax:", -1, 224, 10, 184, 10
+    COMBOBOX IDC_HL_SYNTAX, 224, 22, 184, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT "Match text / regex:", -1, 224, 48, 120, 10
+    EDITTEXT IDC_HL_PATTERN, 224, 60, 184, 14, ES_AUTOHSCROLL
+    LTEXT "Foreground:", -1, 224, 84, 56, 10
+    EDITTEXT IDC_HL_FG, 224, 96, 70, 14, ES_AUTOHSCROLL
+    LTEXT "Background (optional):", -1, 302, 84, 82, 10
+    EDITTEXT IDC_HL_BG, 302, 96, 70, 14, ES_AUTOHSCROLL
+    AUTOCHECKBOX "Case sensitive", IDC_HL_CASE, 224, 120, 86, 12
+    AUTOCHECKBOX "Underline", IDC_HL_UNDERLINE, 314, 120, 76, 12
+    PUSHBUTTON "Add / Update", IDC_HL_ADD, 224, 142, 184, 16
+    PUSHBUTTON "Delete", IDC_HL_DELETE, 224, 164, 88, 16
+    PUSHBUTTON "Add presets", IDC_HL_PRESETS, 320, 164, 88, 16
+    LTEXT "Colors are #RRGGBB (e.g. #FF6060). Patterns use regular expressions; leave background empty for none. Custom rules apply on top of built-in syntax.", -1, 224, 192, 184, 72
+    DEFPUSHBUTTON "OK", IDOK, 300, 312, 50, 14
+    PUSHBUTTON "Cancel", IDCANCEL, 356, 312, 52, 14
 END

@@ -29,6 +29,7 @@ set(KUBATERM_SOURCES
     src/dialogs.cpp
     src/app.cpp
     src/editor.cpp
+    src/highlight_syntax.cpp
     src/app.rc
 )
 
@@ -109,6 +110,7 @@ if(KUBATERM_BUILD_TESTS)
         tests/sftp_transfer_test.cpp
         src/common.cpp
         src/config.cpp
+        src/highlight_syntax.cpp
         src/ssh_client.cpp
         src/sftp_client.cpp
     )

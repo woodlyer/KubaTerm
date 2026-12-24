@@ -338,12 +338,14 @@ bool AppConfig::load() {
     openWith.clear();
     highlightRules.clear();
     highlightEnabled = true;
+    highlightSyntax = L"standard";
 
     std::wstring path = ConfigFilePath();
     std::ifstream in(path, std::ios::binary);
     if (!in) {
-        highlightRules = DefaultHighlightRules();
-        configVersion = 3;
+        highlightRules.clear();
+        highlightSyntax = L"standard";
+        configVersion = 4;
         save();
         return true;
     }
@@ -407,6 +409,7 @@ bool AppConfig::load() {
         } else if (section == "HighlightRules") {
             hasHighlightSection = true;
             if (key == "Enabled") highlightEnabled = atoi(val.c_str()) != 0;
+            else if (key == "Syntax") highlightSyntax = DecodeVal(val);
             else if (key == "Count") ruleCount = atoi(val.c_str());
             else {
                 size_t dot = key.find('.');
@@ -463,7 +466,8 @@ bool AppConfig::load() {
         highlightRules.push_back(std::move(r));
     }
     if (!hasHighlightSection || ruleCount < 0) {
-        highlightRules = DefaultHighlightRules();
+        highlightRules.clear();
+        if (highlightSyntax.empty()) highlightSyntax = L"standard";
     }
 
     if (portableSecrets) {
@@ -587,6 +591,7 @@ void AppConfig::save() {
     addLine(L"");
     addLine(L"[HighlightRules]");
     addLine(L"Enabled=" + std::wstring(highlightEnabled ? L"1" : L"0"));
+    addLine(L"Syntax=" + Utf8ToWide(EncodeVal(highlightSyntax)));
     addLine(L"Count=" + std::to_wstring(highlightRules.size()));
     for (size_t i = 0; i < highlightRules.size(); ++i) {
         const auto& r = highlightRules[i];

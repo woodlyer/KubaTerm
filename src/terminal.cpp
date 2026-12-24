@@ -1,5 +1,6 @@
 #include "terminal.h"
 #include "ghostty_vt.h"
+#include "highlight_syntax.h"
 #include "resource.h"
 #include <windowsx.h>
 #include <imm.h>
@@ -360,7 +361,9 @@ void Terminal::applyConfig(const AppConfig& cfg) {
     impl_->logMaxMB_ = std::max(1, cfg.logMaxMB);
     impl_->highlights_.clear();
     if (cfg.highlightEnabled) {
-        for (const auto& r : cfg.highlightRules) {
+        std::vector<HighlightRule> effective = HighlightSyntaxRules(cfg.highlightSyntax);
+        effective.insert(effective.end(), cfg.highlightRules.begin(), cfg.highlightRules.end());
+        for (const auto& r : effective) {
             if (r.pattern.empty()) continue;
             try {
                 Terminal::Impl::CompiledHighlight h;

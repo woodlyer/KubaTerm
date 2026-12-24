@@ -1,6 +1,7 @@
 #include "dialogs.h"
 #include "resource.h"
 #include "KubaTermVersion.h"
+#include "highlight_syntax.h"
 
 static std::wstring DlgGetText(HWND dlg, int id) {
     wchar_t buf[2048];
@@ -138,6 +139,9 @@ static void LocalizeDialogTexts(HWND dlg) {
          L"颜色格式为 #RRGGBB（如 #FF6060）。匹配内容按正则表达式处理；背景色留空表示无背景。"},
         {L"Output highlighting rules...", L"输出着色规则..."},
         {L"Enable output highlighting", L"启用输出着色"},
+        {L"Built-in syntax:", L"内置语法："},
+        {L"Colors are #RRGGBB (e.g. #FF6060). Patterns use regular expressions; leave background empty for none. Custom rules apply on top of built-in syntax.",
+         L"颜色格式为 #RRGGBB（如 #FF6060）。匹配内容按正则表达式处理；背景色留空表示无背景。自定义规则叠加在内置语法之上。"},
         {L"Match text / regex:", L"匹配文本/正则："},
         {L"Foreground:", L"前景色："},
         {L"Background (optional):", L"背景色（可选）："},
@@ -1050,6 +1054,7 @@ struct HighlightCtx {
     std::vector<HighlightRule> rules;
     bool enabled = true;
     bool loading = false;
+    std::wstring syntax = L"standard";
 };
 
 static std::wstring ColorToHex(uint32_t c) {
@@ -1126,6 +1131,14 @@ static INT_PTR CALLBACK HighlightsDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPA
             LocalizeDialogTexts(dlg);
             SetWindowTextW(dlg, Tr(L"KubaTerm - 输出着色规则", L"KubaTerm - Output Highlight Rules"));
             CheckDlgButton(dlg, IDC_HL_ENABLED, ctx->enabled ? BST_CHECKED : BST_UNCHECKED);
+            int synSel = 0;
+            const auto& choices = HighlightSyntaxChoices();
+            for (int i = 0; i < (int)choices.size(); ++i) {
+                const wchar_t* label = GetUiLanguage() == 1 ? choices[(size_t)i].nameZh.c_str() : choices[(size_t)i].nameEn.c_str();
+                SendDlgItemMessageW(dlg, IDC_HL_SYNTAX, CB_ADDSTRING, 0, (LPARAM)label);
+                if (choices[(size_t)i].id == ctx->syntax) synSel = i;
+            }
+            SendDlgItemMessageW(dlg, IDC_HL_SYNTAX, CB_SETCURSEL, synSel, 0);
             RefreshHighlightList(dlg, ctx, -1);
             LoadHighlightFields(dlg, ctx, -1);
             return TRUE;
@@ -1193,6 +1206,10 @@ static INT_PTR CALLBACK HighlightsDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPA
             }
             if (id == IDOK) {
                 ctx->enabled = IsDlgButtonChecked(dlg, IDC_HL_ENABLED) == BST_CHECKED;
+                int synSel = (int)SendDlgItemMessageW(dlg, IDC_HL_SYNTAX, CB_GETCURSEL, 0, 0);
+                const auto& choices = HighlightSyntaxChoices();
+                if (synSel >= 0 && synSel < (int)choices.size())
+                    ctx->cfg->highlightSyntax = choices[(size_t)synSel].id;
                 ctx->cfg->highlightRules = ctx->rules;
                 ctx->cfg->highlightEnabled = ctx->enabled;
                 ctx->cfg->save();
@@ -1217,6 +1234,7 @@ bool ShowHighlightRulesDialog(HWND owner, AppConfig& cfg) {
     ctx.cfg = &cfg;
     ctx.rules = cfg.highlightRules;
     ctx.enabled = cfg.highlightEnabled;
+    ctx.syntax = cfg.highlightSyntax;
     return DialogBoxParamW(g_hInst, MAKEINTRESOURCEW(IDD_HIGHLIGHTS), owner,
                            HighlightsDlgProc, (LPARAM)&ctx) == IDOK;
 }

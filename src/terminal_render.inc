@@ -346,6 +346,10 @@ void Terminal::Impl::paint(const RECT& rc) {
                 for (; itm != end; ++itm) {
                     size_t pos = (size_t)itm->position();
                     size_t len = (size_t)itm->length();
+                    if (itm->size() > 1 && (*itm)[1].matched) {
+                        pos = (size_t)(*itm).position(1);
+                        len = (size_t)(*itm).length(1);
+                    }
                     if (len == 0) continue;
                     size_t last = std::min<size_t>((size_t)c, pos + len);
                     for (size_t i = pos; i < last; ++i) {

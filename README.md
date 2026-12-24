@@ -30,7 +30,7 @@ KubaTerm 是一个轻量级 Windows 原生桌面 SSH 终端与 SFTP 客户端，
   - 基于 `libghostty-vt` 手势的鼠标拖选、双击选词、三击选行；复制自动还原软换行并裁剪行尾空格；右键菜单/右键粘贴、全选、清除回滚。
   - 终端内置查找栏（`Ctrl+Shift+F`，右上角搜索框，支持下一个/上一个、Enter/Shift+Enter）。
   - 会话日志：可按会话或默认开启，输出带时间戳的 UTF-8 日志文件；可通过“工具 > 开始/停止会话日志”随时启停。
-  - 自定义输出着色规则：设置中心可按单词或正则配置前景色、背景色、下划线与大小写；内置错误/警告/成功/信息/IP/URL 预设。
+  - 输出关键字着色：内置 MobaXterm 风格语法定义（标准关键字 OK/warn/error/info、Unix Shell、Cisco、Perl、SQL），自动对 info/warn/error/success/IP/URL 等关键字着色；设置中心可选择内置语法并叠加自定义正则颜色规则。
   - 会话停止提示：连接关闭后在终端内显示提示，按 `R` 重新连接、按 `Enter` 关闭标签页。
   - 内置多套配色主题：Kuba Dark、One Dark、Dracula、Nord、Solarized Dark/Light、Matrix、Light，可在设置中心切换。
   - 完整 xterm/SGR 鼠标上报与焦点事件（按住 Shift 可临时切回本地选择）。
@@ -137,7 +137,7 @@ cd /d D:\tmp\KubaTerm
 build.bat
 ```
 
-版本号保存在根目录 `VERSION` 文件（格式 `主.次.修订`）。每次运行 `build.bat` 会自动把修订号加一，并将版本写入标题栏、关于窗口和 exe 属性（产品名称 `KubaTerm`、产品版本、版权 `KubaTerm.com`）。当前版本：`1.0.13`。
+版本号保存在根目录 `VERSION` 文件（格式 `主.次.修订`）。每次运行 `build.bat` 会自动把修订号加一，并将版本写入标题栏、关于窗口和 exe 属性（产品名称 `KubaTerm`、产品版本、版权 `KubaTerm.com`）。当前版本：`1.0.14`。
 
 或直接使用 CMake：
 

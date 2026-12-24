@@ -72,6 +72,7 @@ struct AppConfig {
     std::map<std::wstring, std::wstring> openWith;   // extension (lower, ".log", "*") -> program path
     std::vector<HighlightRule> highlightRules;
     bool highlightEnabled = true;
+    std::wstring highlightSyntax = L"standard";
     std::vector<SessionConfig> sessions;
 
     bool load();

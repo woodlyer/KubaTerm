@@ -168,6 +168,7 @@
 #define IDC_HL_ADD       1908
 #define IDC_HL_DELETE    1909
 #define IDC_HL_PRESETS   1910
+#define IDC_HL_SYNTAX    1911
 
 // SFTP panel controls
 #define IDC_SFTP_TITLE    2001
