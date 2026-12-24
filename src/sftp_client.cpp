@@ -73,6 +73,9 @@ void SftpClient::cancel() { cancelRequested_.store(true); }
 int SftpClient::mkdir(const std::string& path) {
     Job j; j.type = Job::Mkdir; j.remote = path; return enqueue(j);
 }
+int SftpClient::createFile(const std::string& path) {
+    Job j; j.type = Job::CreateFile; j.remote = path; return enqueue(j);
+}
 int SftpClient::remove(const std::string& path, bool isDir) {
     Job j; j.type = Job::Remove; j.remote = path; j.isDir = isDir; return enqueue(j);
 }
@@ -729,6 +732,22 @@ void SftpClient::run() {
                 } else {
                     r->ok = false;
                     r->message = SftpErr(sftp, ("Cannot create folder '" + job.remote + "'").c_str());
+                }
+                break;
+            }
+            case Job::CreateFile: {
+                r->opName = "New File";
+                LIBSSH2_SFTP_HANDLE* fh = libssh2_sftp_open_ex(
+                    sftp, job.remote.c_str(), (unsigned int)job.remote.size(),
+                    LIBSSH2_FXF_WRITE | LIBSSH2_FXF_CREAT | LIBSSH2_FXF_TRUNC, 0644,
+                    LIBSSH2_SFTP_OPENFILE);
+                if (fh) {
+                    libssh2_sftp_close_handle(fh);
+                    r->ok = true;
+                    r->message = "Created " + RemoteBaseName(job.remote);
+                } else {
+                    r->ok = false;
+                    r->message = SftpErr(sftp, "Cannot create file");
                 }
                 break;
             }

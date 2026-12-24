@@ -42,6 +42,7 @@ public:
     int downloadDir(const std::string& remoteDir, const std::wstring& localDir);
     int upload(const std::wstring& local, const std::string& remote, int conflictMode = -1);
     int mkdir(const std::string& path);
+    int createFile(const std::string& path);
     int remove(const std::string& path, bool isDir);
     int rename(const std::string& oldPath, const std::string& newPath);
     int setPermissions(const std::string& path, uint32_t perms);
@@ -54,7 +55,7 @@ public:
 
 private:
     struct Job {
-        enum Type { List, Download, DownloadDir, Upload, Mkdir, Remove, Rename, SetPerm } type;
+        enum Type { List, Download, DownloadDir, Upload, Mkdir, CreateFile, Remove, Rename, SetPerm } type;
         int id = 0;
         int conflictMode = -1; // -1 ask, 0 overwrite, 1 skip, 2 auto rename
         std::string remote;

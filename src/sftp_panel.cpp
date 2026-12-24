@@ -1319,6 +1319,9 @@ void SftpPanel::Impl::showRemoteContextMenu(int screenX, int screenY) {
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
     bool canEdit = (sel.size() == 1 && !sel[0].isDir);
+    AppendMenuW(menu, MF_STRING | (connected_ ? MF_ENABLED : MF_GRAYED), 12, Tr(L"新建文件...", L"New File..."));
+    AppendMenuW(menu, MF_STRING | (connected_ ? MF_ENABLED : MF_GRAYED), 13, Tr(L"新建文件夹...", L"New Folder..."));
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (canEdit ? MF_ENABLED : MF_GRAYED), 20, Tr(L"打开", L"Open"));
     AppendMenuW(menu, MF_STRING | (canEdit ? MF_ENABLED : MF_GRAYED), 21, Tr(L"用默认编辑器打开", L"Open with default editor"));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -1337,7 +1340,17 @@ void SftpPanel::Impl::showRemoteContextMenu(int screenX, int screenY) {
     SetForegroundWindow(hwnd_);
     int cmd = (int)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screenX, screenY, 0, hwnd_, nullptr);
     DestroyMenu(menu);
-    if (cmd == 20 && sel.size() == 1 && !sel[0].isDir) {
+    if (cmd == 12) {
+        if (!connected_ || busy_) return;
+        std::wstring name;
+        if (!InputBox(hwnd_, Tr(L"新建文件", L"New File"), Tr(L"文件名：", L"File name:"), name)) return;
+        name = TrimW(name);
+        if (name.empty()) return;
+        std::string remote = RemoteJoin(path_, WideToUtf8(name));
+        if (owner_ && owner_->onCreateFile) owner_->onCreateFile(remote);
+    } else if (cmd == 13) {
+        doMkdir();
+    } else if (cmd == 20 && sel.size() == 1 && !sel[0].isDir) {
         std::string remote = RemoteJoin(path_, sel[0].name);
         if (owner_ && owner_->onOpenRemoteSystem) owner_->onOpenRemoteSystem(remote, Utf8ToWide(sel[0].name));
     } else if (cmd == 21 && sel.size() == 1 && !sel[0].isDir) {

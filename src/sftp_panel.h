@@ -37,6 +37,7 @@ public:
     std::function<void(const std::string& remoteDir, const std::wstring& localDir)> onDownloadDir;
     std::function<void()> onCancel;
     std::function<void(const std::string& path)> onMkdir;
+    std::function<void(const std::string& path)> onCreateFile;
     std::function<void(const std::string& path, bool isDir)> onDelete;
     std::function<void(const std::string& oldPath, const std::string& newPath)> onRename;
     std::function<void(const std::string& remote, const std::wstring& name)> onOpenRemoteInternal;

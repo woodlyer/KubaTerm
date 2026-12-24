@@ -1515,6 +1515,10 @@ void App::Impl::RetryTransfer(Session* s, int jobId) {
             newId = s->sftp->download(item->remote, item->local, 0);
             pendingEdits_[newId] = PendingEdit{s->id, item->remote, item->local, item->title};
             break;
+        case 8:
+            s->sftpPending++;
+            newId = s->sftp->createFile(item->remote);
+            break;
         default:
             return;
     }
@@ -1690,6 +1694,19 @@ void App::Impl::SetupSftpCallbacks() {
                         std::wstring(Tr(L"新建文件夹 ", L"New Folder ")) + Utf8ToWide(RemoteBaseName(path)),
                         L"", path);
         s->sf.status = Tr(L"正在创建文件夹...", L"Creating folder...");
+        if (IsActive(s)) UpdateSftpPanelForActive();
+        UpdateStatusBar();
+    };
+    sftpPanel_->onCreateFile = [this](const std::string& path) {
+        Session* s = ActiveSession();
+        if (!s || !s->sf.connected || !s->sftp) return;
+        s->sftpPending++;
+        s->sf.busy = true;
+        int jobId = s->sftp->createFile(path);
+        AddTransferItem(s, jobId, 8,
+                        std::wstring(Tr(L"新建文件 ", L"New File ")) + Utf8ToWide(RemoteBaseName(path)),
+                        L"", path);
+        s->sf.status = Tr(L"正在创建文件...", L"Creating file...");
         if (IsActive(s)) UpdateSftpPanelForActive();
         UpdateStatusBar();
     };
