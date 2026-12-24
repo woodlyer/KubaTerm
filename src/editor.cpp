@@ -13,6 +13,7 @@ static const int IDC_ED_CLOSE = 2303;
 static const int IDC_ED_STATUS = 2304;
 static const int IDC_ED_GUTTER = 2305;
 static const int IDC_ED_FIND = 2306;
+static const int IDC_ED_SYNTAX = 2307;
 static const int IDM_ED_SAVE = 2401;
 static const int IDM_ED_CLOSE = 2402;
 static const int IDM_ED_UNDO = 2403;
@@ -23,6 +24,19 @@ static const int IDM_ED_PASTE = 2407;
 static const int IDM_ED_SELECTALL = 2408;
 static const int IDM_ED_FIND = 2409;
 static const int IDM_ED_READONLY = 2410;
+static const int IDM_ED_ZOOMIN = 2411;
+static const int IDM_ED_ZOOMOUT = 2412;
+static const int IDM_ED_ZOOMRESET = 2413;
+static const int IDM_ED_WORDWRAP = 2414;
+static const int IDM_ED_EOL = 2415;
+static const int IDM_ED_TRIM = 2416;
+static const int IDM_ED_TABS = 2417;
+static const int IDM_ED_FINDNEXT = 2418;
+static const int IDM_ED_FINDPREV = 2419;
+static const int IDM_ED_SYNTAX_AUTO = 2420;
+static const int IDM_ED_SAVECLOSE = 2421;
+static const int IDM_ED_SYNTAX_BASE = 2450;
+static const int kToolbarHeight = 34;
 
 static const uint32_t C_DEFAULT = 0xD4D4D4;
 static const uint32_t C_COMMENT = 0x6A9955;
@@ -61,7 +75,13 @@ struct EditorCtx {
     HWND closeBtn = nullptr;
     HWND status = nullptr;
     HWND findEdit = nullptr;
+    HWND tooltip = nullptr;
+    HWND syntaxCombo = nullptr;
+    std::vector<HWND> toolButtons;
     HMENU menu = nullptr;
+    HMENU viewMenu = nullptr;
+    HMENU formatMenu = nullptr;
+    HMENU syntaxMenu = nullptr;
     HFONT font = nullptr;
     HFONT gutterFont = nullptr;
     HFONT uiFont = nullptr;
@@ -74,9 +94,18 @@ struct EditorCtx {
     bool savedOnce = false;
     bool usesCrlf = false;
     bool readOnly = false;
+    bool wrap = false;
     Lang lang = Lang::Plain;
+    int syntaxOverride = -1;
     int lineHeight = 19;
     int highlightTimer = 0;
+};
+
+static const Lang kSyntaxLangs[] = {
+    Lang::Plain, Lang::Cpp, Lang::CSharp, Lang::Java, Lang::Kotlin, Lang::Go, Lang::Rust,
+    Lang::Python, Lang::JavaScript, Lang::TypeScript, Lang::Php, Lang::Ruby, Lang::Perl,
+    Lang::Lua, Lang::Shell, Lang::PowerShell, Lang::Batch, Lang::Sql, Lang::Json,
+    Lang::Xml, Lang::Css, Lang::Markdown, Lang::Ini, Lang::Yaml
 };
 
 struct LangSpec {
@@ -914,6 +943,203 @@ static void UpdateMarginWidth(EditorCtx* ctx) {
     Sci(ctx->edit, SCI_SETMARGINWIDTHN, 0, (uptr_t)w);
 }
 
+
+static void UpdateTitle(EditorCtx* ctx);
+static void UpdateStatus(EditorCtx* ctx);
+
+static void DrawToolIcon(HDC dc, int id, int cx, int cy, bool disabled, bool pressed) {
+    auto col = [&](int r, int g, int b) -> COLORREF {
+        COLORREF c = RGB(r, g, b);
+        if (disabled) {
+            int l = (r * 299 + g * 587 + b * 114) / 1000;
+            int v = 150 + l / 4;
+            return RGB(v, v, v);
+        }
+        return c;
+    };
+    HPEN darkPen = CreatePen(PS_SOLID, 1, col(75, 85, 100));
+    HPEN bluePen = CreatePen(PS_SOLID, 1, col(40, 115, 215));
+    HPEN bluePen2 = CreatePen(PS_SOLID, 2, col(35, 105, 210));
+    HPEN redPen = CreatePen(PS_SOLID, 1, col(210, 55, 55));
+    HPEN redPen2 = CreatePen(PS_SOLID, 2, col(210, 55, 55));
+    HPEN greenPen = CreatePen(PS_SOLID, 1, col(35, 145, 80));
+    HPEN orangePen = CreatePen(PS_SOLID, 2, col(215, 130, 30));
+    HPEN grayPen = CreatePen(PS_SOLID, 1, col(100, 110, 125));
+    HPEN whitePen = CreatePen(PS_SOLID, 1, col(250, 250, 250));
+    HBRUSH whiteBr = CreateSolidBrush(col(252, 252, 252));
+    HBRUSH blueBr = CreateSolidBrush(col(60, 130, 225));
+    HBRUSH yellowBr = CreateSolidBrush(col(250, 205, 80));
+    HBRUSH redBr = CreateSolidBrush(col(225, 75, 75));
+    HBRUSH greenBr = CreateSolidBrush(col(65, 175, 100));
+    HBRUSH grayBr = CreateSolidBrush(col(205, 214, 225));
+    auto line = [&](HPEN pen, int x1, int y1, int x2, int y2) {
+        HGDIOBJ op = SelectObject(dc, pen);
+        MoveToEx(dc, x1, y1, nullptr); LineTo(dc, x2, y2);
+        SelectObject(dc, op);
+    };
+    auto box = [&](HPEN pen, HBRUSH br, int l, int t, int r, int b) {
+        HGDIOBJ op = SelectObject(dc, pen);
+        HGDIOBJ ob = SelectObject(dc, br);
+        Rectangle(dc, l, t, r, b);
+        SelectObject(dc, ob); SelectObject(dc, op);
+    };
+    if (id == IDM_ED_SAVE || id == IDM_ED_SAVECLOSE) {
+        HGDIOBJ op = SelectObject(dc, darkPen);
+        HGDIOBJ ob = SelectObject(dc, blueBr);
+        Rectangle(dc, cx - 9, cy - 9, cx + 9, cy + 9);
+        SelectObject(dc, ob); SelectObject(dc, op);
+        box(whitePen, whiteBr, cx - 5, cy - 8, cx + 5, cy - 1);
+        box(whitePen, whiteBr, cx - 6, cy + 1, cx + 6, cy + 8);
+        line(bluePen, cx + 1, cy + 2, cx + 1, cy + 6);
+        line(bluePen, cx - 1, cy + 4, cx + 3, cy + 4);
+    } else if (id == IDM_ED_UNDO || id == IDM_ED_REDO) {
+        bool left = (id == IDM_ED_UNDO);
+        line(bluePen2, cx + (left ? 4 : -4), cy - 7, cx + (left ? -4 : 4), cy - 2);
+        line(bluePen2, cx + (left ? -4 : 4), cy - 2, cx + (left ? 5 : -5), cy + 4);
+        line(bluePen2, cx + (left ? -2 : 2), cy + 4, cx + (left ? 4 : -4), cy + 4);
+    } else if (id == IDM_ED_CUT) {
+        HPEN sc = CreatePen(PS_SOLID, 2, col(200, 60, 60));
+        HGDIOBJ op = SelectObject(dc, sc);
+        Ellipse(dc, cx - 8, cy - 8, cx - 2, cy - 2);
+        Ellipse(dc, cx - 8, cy + 1, cx - 2, cy + 7);
+        MoveToEx(dc, cx - 2, cy - 4, nullptr); LineTo(dc, cx + 8, cy + 5);
+        MoveToEx(dc, cx - 2, cy + 4, nullptr); LineTo(dc, cx + 8, cy - 5);
+        SelectObject(dc, op);
+        DeleteObject(sc);
+    } else if (id == IDM_ED_COPY) {
+        box(darkPen, whiteBr, cx - 8, cy - 8, cx + 3, cy + 4);
+        box(bluePen, grayBr, cx - 4, cy - 4, cx + 8, cy + 8);
+        box(whitePen, whiteBr, cx - 2, cy - 2, cx + 6, cy + 6);
+    } else if (id == IDM_ED_PASTE) {
+        box(darkPen, yellowBr, cx - 7, cy - 8, cx + 7, cy + 8);
+        box(darkPen, whiteBr, cx - 4, cy - 10, cx + 4, cy - 6);
+        line(grayPen, cx - 4, cy - 1, cx + 4, cy - 1);
+        line(grayPen, cx - 4, cy + 3, cx + 4, cy + 3);
+    } else if (id == IDM_ED_FIND || id == IDM_ED_FINDNEXT || id == IDM_ED_FINDPREV || id == IDM_ED_ZOOMIN || id == IDM_ED_ZOOMOUT || id == IDM_ED_ZOOMRESET) {
+        HPEN lens = (id == IDM_ED_ZOOMIN || id == IDM_ED_ZOOMRESET) ? greenPen :
+                    (id == IDM_ED_ZOOMOUT ? redPen : bluePen);
+        HGDIOBJ op = SelectObject(dc, lens);
+        HGDIOBJ ob = SelectObject(dc, whiteBr);
+        Ellipse(dc, cx - 8, cy - 9, cx + 3, cy + 2);
+        SelectObject(dc, ob);
+        MoveToEx(dc, cx + 2, cy + 1, nullptr); LineTo(dc, cx + 9, cy + 8);
+        SelectObject(dc, op);
+        if (id == IDM_ED_ZOOMIN) {
+            line(greenPen, cx - 5, cy - 4, cx + 0, cy - 4);
+            line(greenPen, cx - 2, cy - 7, cx - 2, cy - 1);
+        } else if (id == IDM_ED_ZOOMOUT) {
+            line(redPen, cx - 5, cy - 4, cx + 0, cy - 4);
+        } else if (id == IDM_ED_ZOOMRESET) {
+            line(greenPen, cx - 5, cy - 5, cx, cy - 5);
+            line(greenPen, cx - 2, cy - 8, cx - 2, cy - 2);
+        }
+        if (id == IDM_ED_FINDNEXT || id == IDM_ED_FINDPREV) {
+            bool right = (id == IDM_ED_FINDNEXT);
+            HPEN ap = CreatePen(PS_SOLID, 2, col(35, 105, 210));
+            line(ap, cx + (right ? 3 : -3), cy + 8, cx + (right ? 9 : -9), cy + 8);
+            line(ap, cx + (right ? 7 : -7), cy + 5, cx + (right ? 9 : -9), cy + 8);
+            line(ap, cx + (right ? 7 : -7), cy + 11, cx + (right ? 9 : -9), cy + 8);
+            DeleteObject(ap);
+        }
+    } else if (id == IDM_ED_WORDWRAP) {
+        line(grayPen, cx - 9, cy - 6, cx + 6, cy - 6);
+        line(grayPen, cx - 9, cy - 2, cx + 4, cy - 2);
+        line(grayPen, cx - 9, cy + 2, cx + 8, cy + 2);
+        line(grayPen, cx - 9, cy + 6, cx + 3, cy + 6);
+        line(bluePen, cx + 8, cy + 2, cx + 8, cy + 5);
+        line(bluePen, cx + 5, cy + 5, cx + 8, cy + 5);
+    } else if (id == IDM_ED_READONLY) {
+        HGDIOBJ op = SelectObject(dc, darkPen);
+        HGDIOBJ ob = SelectObject(dc, grayBr);
+        Rectangle(dc, cx - 7, cy - 8, cx + 7, cy + 8);
+        SelectObject(dc, ob); SelectObject(dc, op);
+        line(darkPen, cx - 6, cy - 4, cx + 6, cy - 4);
+        line(darkPen, cx - 6, cy + 4, cx + 6, cy + 4);
+        line(darkPen, cx - 4, cy - 8, cx - 4, cy + 8);
+        line(darkPen, cx + 4, cy - 8, cx + 4, cy + 8);
+    } else if (id == IDM_ED_TRIM) {
+        box(redPen, redBr, cx - 8, cy - 2, cx + 8, cy + 6);
+        box(whitePen, whiteBr, cx - 6, cy, cx + 6, cy + 4);
+        line(orangePen, cx - 7, cy - 6, cx + 6, cy - 6);
+        line(orangePen, cx - 4, cy - 9, cx + 8, cy - 9);
+    } else if (id == IDM_ED_TABS) {
+        line(grayPen, cx - 9, cy - 6, cx - 2, cy - 6);
+        line(grayPen, cx - 9, cy - 2, cx - 2, cy - 2);
+        line(grayPen, cx - 9, cy + 2, cx - 2, cy + 2);
+        line(grayPen, cx - 9, cy + 6, cx - 2, cy + 6);
+        line(bluePen, cx - 2, cy - 6, cx + 9, cy - 6);
+        line(bluePen, cx + 6, cy - 9, cx + 9, cy - 6);
+        line(bluePen, cx + 6, cy - 3, cx + 9, cy - 6);
+    } else if (id == IDM_ED_SELECTALL) {
+        HPEN dash = CreatePen(PS_DOT, 1, col(45, 115, 210));
+        HGDIOBJ op = SelectObject(dc, dash);
+        Rectangle(dc, cx - 9, cy - 8, cx + 9, cy + 8);
+        SelectObject(dc, op);
+        DeleteObject(dash);
+        box(bluePen, blueBr, cx - 6, cy - 5, cx + 6, cy + 5);
+    } else if (id == IDM_ED_CLOSE) {
+        line(redPen2, cx - 7, cy - 7, cx + 7, cy + 7);
+        line(redPen2, cx + 7, cy - 7, cx - 7, cy + 7);
+    }
+    DeleteObject(darkPen); DeleteObject(bluePen); DeleteObject(bluePen2);
+    DeleteObject(redPen); DeleteObject(redPen2); DeleteObject(greenPen);
+    DeleteObject(orangePen); DeleteObject(grayPen); DeleteObject(whitePen);
+    DeleteObject(whiteBr); DeleteObject(blueBr); DeleteObject(yellowBr);
+    DeleteObject(redBr); DeleteObject(greenBr); DeleteObject(grayBr);
+}
+
+static HWND MakeEditorButton(HWND parent, int id, const wchar_t* tip, HFONT font) {
+    HWND b = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                             0, 0, 26, 26, parent, (HMENU)(INT_PTR)id, g_hInst, nullptr);
+    if (b) {
+        if (font) SendMessageW(b, WM_SETFONT, (WPARAM)font, TRUE);
+        if (tip) SetWindowTextW(b, tip);
+    }
+    return b;
+}
+
+static void AddEditorTooltip(EditorCtx* ctx, HWND ctrl, const wchar_t* text) {
+    if (!ctx || !ctx->tooltip || !ctrl) return;
+    TOOLINFOW ti{};
+    ti.cbSize = sizeof(ti);
+    ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+    ti.hwnd = ctx->hwnd;
+    ti.uId = (UINT_PTR)ctrl;
+    ti.lpszText = (LPWSTR)text;
+    SendMessageW(ctx->tooltip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+    SendMessageW(ctx->tooltip, TTM_SETMAXTIPWIDTH, 0, 260);
+}
+
+static void UpdateMenuChecks(EditorCtx* ctx) {
+    if (!ctx || !ctx->menu) return;
+    CheckMenuItem(ctx->menu, IDM_ED_WORDWRAP, MF_BYCOMMAND | (ctx->wrap ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(ctx->menu, IDM_ED_READONLY, MF_BYCOMMAND | (ctx->readOnly ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(ctx->menu, IDM_ED_EOL, MF_BYCOMMAND | (ctx->usesCrlf ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(ctx->menu, IDM_ED_SYNTAX_AUTO, MF_BYCOMMAND | (ctx->syntaxOverride < 0 ? MF_CHECKED : MF_UNCHECKED));
+    for (int i = 0; i < (int)(sizeof(kSyntaxLangs) / sizeof(kSyntaxLangs[0])); ++i) {
+        CheckMenuItem(ctx->menu, IDM_ED_SYNTAX_BASE + i,
+                      MF_BYCOMMAND | (ctx->syntaxOverride == i ? MF_CHECKED : MF_UNCHECKED));
+    }
+}
+
+static void ApplySyntaxChoice(EditorCtx* ctx, int sel) {
+    if (!ctx) return;
+    if (sel <= 0) {
+        ctx->syntaxOverride = -1;
+        ctx->lang = DetectLang(ctx->name);
+    } else {
+        int idx = sel - 1;
+        int count = (int)(sizeof(kSyntaxLangs) / sizeof(kSyntaxLangs[0]));
+        if (idx >= 0 && idx < count) {
+            ctx->syntaxOverride = idx;
+            ctx->lang = kSyntaxLangs[idx];
+        }
+    }
+    HighlightDocument(ctx);
+    UpdateTitle(ctx);
+    UpdateStatus(ctx);
+}
+
 static void UpdateTitle(EditorCtx* ctx) {
     if (!ctx || !ctx->hwnd) return;
     ctx->modified = Sci(ctx->edit, SCI_GETMODIFY) != 0;
@@ -940,9 +1166,20 @@ static void LayoutEditor(EditorCtx* ctx) {
     int W = rc.right - rc.left;
     int H = rc.bottom - rc.top;
     const int barH = 38;
-    int editH = std::max(20, H - barH);
-    if (ctx->edit) MoveWindow(ctx->edit, 0, 0, W, editH, TRUE);
+    int editH = std::max(20, H - kToolbarHeight - barH);
+    if (ctx->edit) MoveWindow(ctx->edit, 0, kToolbarHeight, W, editH, TRUE);
     UpdateMarginWidth(ctx);
+    int bx = 4;
+    for (HWND b : ctx->toolButtons) {
+        if (!b) continue;
+        MoveWindow(b, bx, 4, 26, 26, TRUE);
+        bx += 28;
+    }
+    if (ctx->syntaxCombo) {
+        int comboW = 166;
+        int comboX = std::max(bx + 4, W - comboW - 10);
+        MoveWindow(ctx->syntaxCombo, comboX, 5, comboW, 220, TRUE);
+    }
     if (ctx->status) MoveWindow(ctx->status, 10, H - barH, std::max(80, W - 420), barH, TRUE);
     int findW = 180;
     int findX = std::max(10, W - 160 - findW - 10);
@@ -984,7 +1221,7 @@ static void CloseEditor(EditorCtx* ctx) {
     DestroyWindow(ctx->hwnd);
 }
 
-static bool FindNext(EditorCtx* ctx) {
+static bool FindTextDirection(EditorCtx* ctx, bool backward) {
     if (!ctx || !ctx->edit || !ctx->findEdit) return false;
     wchar_t buf[512] = {0};
     GetWindowTextW(ctx->findEdit, buf, 511);
@@ -992,21 +1229,29 @@ static bool FindNext(EditorCtx* ctx) {
     if (needleW.empty()) return false;
     std::string needle = WideToUtf8(needleW);
     sptr_t total = Sci(ctx->edit, SCI_GETLENGTH);
-    sptr_t start = Sci(ctx->edit, SCI_GETSELECTIONEND);
     Sci(ctx->edit, SCI_SETSEARCHFLAGS, SCFIND_NONE, 0);
-    for (int pass = 0; pass < 2; ++pass) {
-        Sci(ctx->edit, SCI_SETTARGETRANGE, (uptr_t)(pass == 0 ? start : 0), (sptr_t)total);
-        sptr_t found = Sci(ctx->edit, SCI_SEARCHINTARGET, (uptr_t)needle.size(), (sptr_t)needle.c_str());
-        if (found != -1) {
-            Sci(ctx->edit, SCI_SETSEL, (uptr_t)found, (sptr_t)(found + (sptr_t)needle.size()));
-            Sci(ctx->edit, SCI_SCROLLCARET, 0, 0);
-            SetFocus(ctx->edit);
-            return true;
-        }
+    auto tryFromSelection = [&]() -> sptr_t {
+        Sci(ctx->edit, SCI_SEARCHANCHOR, 0, 0);
+        if (backward) return Sci(ctx->edit, SCI_SEARCHPREV, 0, (sptr_t)needle.c_str());
+        return Sci(ctx->edit, SCI_SEARCHNEXT, 0, (sptr_t)needle.c_str());
+    };
+    sptr_t found = tryFromSelection();
+    if (found == -1) {
+        if (backward) Sci(ctx->edit, SCI_SETSEL, (uptr_t)total, (sptr_t)total);
+        else Sci(ctx->edit, SCI_SETSEL, 0, 0);
+        found = tryFromSelection();
+    }
+    if (found != -1) {
+        Sci(ctx->edit, SCI_SETSEL, (uptr_t)found, (sptr_t)(found + (sptr_t)needle.size()));
+        Sci(ctx->edit, SCI_SCROLLCARET, 0, 0);
+        SetFocus(ctx->edit);
+        return true;
     }
     MessageBeep(MB_OK);
     return false;
 }
+
+static bool FindNext(EditorCtx* ctx) { return FindTextDirection(ctx, false); }
 
 static void ShowFindBar(EditorCtx* ctx) {
     if (!ctx || !ctx->findEdit) return;
@@ -1028,8 +1273,13 @@ static LRESULT CALLBACK EditorSciSubclass(HWND hwnd, UINT msg, WPARAM wParam, LP
     auto* ctx = reinterpret_cast<EditorCtx*>(ref);
     if (ctx && msg == WM_KEYDOWN) {
         bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
         if (ctrl && wParam == 'S') { SaveEditor(ctx, false); return 0; }
         if (ctrl && wParam == 'F') { ShowFindBar(ctx); return 0; }
+        if (!ctrl && wParam == VK_F3) { FindTextDirection(ctx, shift); return 0; }
+        if (ctrl && (wParam == VK_ADD || wParam == VK_OEM_PLUS)) { Sci(ctx->edit, SCI_ZOOMIN, 0, 0); UpdateMarginWidth(ctx); return 0; }
+        if (ctrl && (wParam == VK_SUBTRACT || wParam == VK_OEM_MINUS)) { Sci(ctx->edit, SCI_ZOOMOUT, 0, 0); UpdateMarginWidth(ctx); return 0; }
+        if (ctrl && wParam == '0') { Sci(ctx->edit, SCI_SETZOOM, 0, 0); UpdateMarginWidth(ctx); return 0; }
     }
     if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, EditorSciSubclass, 1);
     return DefSubclassProc(hwnd, msg, wParam, lParam);
@@ -1050,6 +1300,49 @@ static LRESULT CALLBACK EditorFindSubclass(HWND hwnd, UINT msg, WPARAM wParam, L
     return DefSubclassProc(hwnd, msg, wParam, lParam);
 }
 
+static void SetSciTextKeepState(EditorCtx* ctx, const std::wstring& text) {
+    if (!ctx || !ctx->edit) return;
+    std::string utf8 = WideToUtf8(text);
+    ctx->coloring = true;
+    Sci(ctx->edit, SCI_SETTEXT, 0, (sptr_t)utf8.c_str());
+    ctx->coloring = false;
+    HighlightDocument(ctx);
+    UpdateMarginWidth(ctx);
+    UpdateStatus(ctx);
+    UpdateTitle(ctx);
+}
+
+static void TrimTrailingWhitespace(EditorCtx* ctx) {
+    if (!ctx || !ctx->edit) return;
+    std::wstring text = GetSciTextWide(ctx->edit);
+    std::wstring out;
+    out.reserve(text.size());
+    size_t i = 0;
+    while (i <= text.size()) {
+        size_t e = text.find(L'\n', i);
+        if (e == std::wstring::npos) e = text.size();
+        std::wstring line = text.substr(i, e - i);
+        while (!line.empty() && (line.back() == L' ' || line.back() == L'\t' || line.back() == L'\r')) line.pop_back();
+        out += line;
+        if (e < text.size()) out += L'\n';
+        if (e == text.size()) break;
+        i = e + 1;
+    }
+    SetSciTextKeepState(ctx, out);
+}
+
+static void TabsToSpaces(EditorCtx* ctx) {
+    if (!ctx || !ctx->edit) return;
+    std::wstring text = GetSciTextWide(ctx->edit);
+    std::wstring out;
+    out.reserve(text.size() + 64);
+    for (wchar_t c : text) {
+        if (c == L'\t') out += L"    ";
+        else out.push_back(c);
+    }
+    SetSciTextKeepState(ctx, out);
+}
+
 static LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     auto* ctx = reinterpret_cast<EditorCtx*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     switch (msg) {
@@ -1068,8 +1361,11 @@ static LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             HMENU bar = CreateMenu();
             HMENU fm = CreatePopupMenu();
             AppendMenuW(fm, MF_STRING, IDM_ED_SAVE, Tr(L"保存\tCtrl+S", L"&Save\tCtrl+S"));
+            AppendMenuW(fm, MF_STRING, IDM_ED_SAVECLOSE, Tr(L"保存并关闭", L"Save && Close"));
+            AppendMenuW(fm, MF_SEPARATOR, 0, nullptr);
             AppendMenuW(fm, MF_STRING, IDM_ED_CLOSE, Tr(L"关闭", L"&Close"));
             AppendMenuW(bar, MF_POPUP, (UINT_PTR)fm, Tr(L"文件(&F)", L"&File"));
+
             HMENU em = CreatePopupMenu();
             AppendMenuW(em, MF_STRING, IDM_ED_UNDO, Tr(L"撤销\tCtrl+Z", L"&Undo\tCtrl+Z"));
             AppendMenuW(em, MF_STRING, IDM_ED_REDO, Tr(L"重做\tCtrl+Y", L"&Redo\tCtrl+Y"));
@@ -1078,29 +1374,109 @@ static LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             AppendMenuW(em, MF_STRING, IDM_ED_COPY, Tr(L"复制\tCtrl+C", L"&Copy\tCtrl+C"));
             AppendMenuW(em, MF_STRING, IDM_ED_PASTE, Tr(L"粘贴\tCtrl+V", L"&Paste\tCtrl+V"));
             AppendMenuW(em, MF_STRING, IDM_ED_SELECTALL, Tr(L"全选\tCtrl+A", L"Select &All\tCtrl+A"));
-            AppendMenuW(em, MF_SEPARATOR, 0, nullptr);
-            AppendMenuW(em, MF_STRING, IDM_ED_FIND, Tr(L"查找\tCtrl+F", L"&Find\tCtrl+F"));
             AppendMenuW(bar, MF_POPUP, (UINT_PTR)em, Tr(L"编辑(&E)", L"&Edit"));
+
+            HMENU sm = CreatePopupMenu();
+            AppendMenuW(sm, MF_STRING, IDM_ED_FIND, Tr(L"查找\tCtrl+F", L"&Find\tCtrl+F"));
+            AppendMenuW(sm, MF_STRING, IDM_ED_FINDNEXT, Tr(L"查找下一个\tF3", L"Find &Next\tF3"));
+            AppendMenuW(sm, MF_STRING, IDM_ED_FINDPREV, Tr(L"查找上一个\tShift+F3", L"Find &Previous\tShift+F3"));
+            AppendMenuW(bar, MF_POPUP, (UINT_PTR)sm, Tr(L"搜索(&S)", L"&Search"));
+
             HMENU vm = CreatePopupMenu();
+            AppendMenuW(vm, MF_STRING, IDM_ED_WORDWRAP, Tr(L"自动折行", L"Word &Wrap"));
+            AppendMenuW(vm, MF_SEPARATOR, 0, nullptr);
+            AppendMenuW(vm, MF_STRING, IDM_ED_ZOOMIN, Tr(L"放大\tCtrl+Plus", L"Zoom &In\tCtrl+Plus"));
+            AppendMenuW(vm, MF_STRING, IDM_ED_ZOOMOUT, Tr(L"缩小\tCtrl+Minus", L"Zoom &Out\tCtrl+Minus"));
+            AppendMenuW(vm, MF_STRING, IDM_ED_ZOOMRESET, Tr(L"重置缩放\tCtrl+0", L"&Reset Zoom\tCtrl+0"));
+            AppendMenuW(vm, MF_SEPARATOR, 0, nullptr);
             AppendMenuW(vm, MF_STRING, IDM_ED_READONLY, Tr(L"只读预览", L"Read-only &Preview"));
+            ctx->viewMenu = vm;
             AppendMenuW(bar, MF_POPUP, (UINT_PTR)vm, Tr(L"视图(&V)", L"&View"));
+
+            HMENU fm2 = CreatePopupMenu();
+            AppendMenuW(fm2, MF_STRING, IDM_ED_EOL, Tr(L"使用 CRLF 换行（关闭则 LF）", L"Use CRLF line endings (off = LF)"));
+            ctx->formatMenu = fm2;
+            AppendMenuW(bar, MF_POPUP, (UINT_PTR)fm2, Tr(L"格式(&O)", L"F&ormat"));
+
+            HMENU enc = CreatePopupMenu();
+            AppendMenuW(enc, MF_STRING | MF_CHECKED, 0, L"UTF-8");
+            AppendMenuW(bar, MF_POPUP, (UINT_PTR)enc, Tr(L"编码(&N)", L"E&ncoding"));
+
+            HMENU syn = CreatePopupMenu();
+            AppendMenuW(syn, MF_STRING, IDM_ED_SYNTAX_AUTO, Tr(L"自动检测", L"&Auto Detect"));
+            AppendMenuW(syn, MF_SEPARATOR, 0, nullptr);
+            for (int i = 0; i < (int)(sizeof(kSyntaxLangs) / sizeof(kSyntaxLangs[0])); ++i) {
+                AppendMenuW(syn, MF_STRING, IDM_ED_SYNTAX_BASE + i, LangName(kSyntaxLangs[i]));
+            }
+            ctx->syntaxMenu = syn;
+            AppendMenuW(bar, MF_POPUP, (UINT_PTR)syn, Tr(L"语法(&L)", L"Syntax"));
+
+            HMENU tools = CreatePopupMenu();
+            AppendMenuW(tools, MF_STRING, IDM_ED_TRIM, Tr(L"删除行尾空白", L"Trim Trailing Whitespace"));
+            AppendMenuW(tools, MF_STRING, IDM_ED_TABS, Tr(L"制表符转空格（4 空格）", L"Tabs to Spaces (4)"));
+            AppendMenuW(bar, MF_POPUP, (UINT_PTR)tools, Tr(L"特殊工具(&T)", L"Special &Tools"));
             ctx->menu = bar;
             SetMenu(hwnd, bar);
+            UpdateMenuChecks(ctx);
 
             Scintilla_RegisterClasses(g_hInst);
             ctx->edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"Scintilla", L"",
                                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPCHILDREN,
-                                        0, 0, 100, 100, hwnd, (HMENU)(INT_PTR)IDC_ED_TEXT, g_hInst, nullptr);
+                                        0, kToolbarHeight, 100, 100, hwnd, (HMENU)(INT_PTR)IDC_ED_TEXT, g_hInst, nullptr);
             if (!ctx->edit) return -1;
             SetWindowSubclass(ctx->edit, EditorSciSubclass, 1, (DWORD_PTR)ctx);
             SetupScintillaStyles(ctx);
             UpdateFindTextStyle(ctx);
+
+            struct ToolDef { int id; const wchar_t* zh; const wchar_t* en; };
+            static const ToolDef kTools[] = {
+                { IDM_ED_SAVE, L"保存 (Ctrl+S)", L"Save (Ctrl+S)" },
+                { IDM_ED_UNDO, L"撤销 (Ctrl+Z)", L"Undo (Ctrl+Z)" },
+                { IDM_ED_REDO, L"重做 (Ctrl+Y)", L"Redo (Ctrl+Y)" },
+                { IDM_ED_CUT, L"剪切 (Ctrl+X)", L"Cut (Ctrl+X)" },
+                { IDM_ED_COPY, L"复制 (Ctrl+C)", L"Copy (Ctrl+C)" },
+                { IDM_ED_PASTE, L"粘贴 (Ctrl+V)", L"Paste (Ctrl+V)" },
+                { IDM_ED_FIND, L"查找 (Ctrl+F)", L"Find (Ctrl+F)" },
+                { IDM_ED_ZOOMIN, L"放大", L"Zoom In" },
+                { IDM_ED_ZOOMOUT, L"缩小", L"Zoom Out" },
+                { IDM_ED_ZOOMRESET, L"重置缩放", L"Reset Zoom" },
+                { IDM_ED_WORDWRAP, L"切换自动折行", L"Toggle Word Wrap" },
+                { IDM_ED_READONLY, L"切换只读预览", L"Toggle Read-only Preview" },
+                { IDM_ED_TRIM, L"删除行尾空白", L"Trim Trailing Whitespace" },
+                { IDM_ED_TABS, L"制表符转空格", L"Tabs to Spaces" },
+                { IDM_ED_SELECTALL, L"全选 (Ctrl+A)", L"Select All (Ctrl+A)" },
+                { IDM_ED_CLOSE, L"关闭", L"Close" },
+            };
+            ctx->tooltip = CreateWindowExW(0, TOOLTIPS_CLASSW, nullptr,
+                                           WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+                                           CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+                                           hwnd, nullptr, g_hInst, nullptr);
+            for (const auto& t : kTools) {
+                HWND b = MakeEditorButton(hwnd, t.id, nullptr, ctx->uiFont);
+                if (b) {
+                    ctx->toolButtons.push_back(b);
+                    AddEditorTooltip(ctx, b, Tr(t.zh, t.en));
+                }
+            }
+            ctx->syntaxCombo = CreateWindowExW(0, L"COMBOBOX", L"",
+                                               WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+                                               0, 0, 160, 300, hwnd, (HMENU)(INT_PTR)IDC_ED_SYNTAX, g_hInst, nullptr);
+            if (ctx->syntaxCombo) {
+                SendMessageW(ctx->syntaxCombo, WM_SETFONT, (WPARAM)ctx->uiFont, TRUE);
+                SendMessageW(ctx->syntaxCombo, CB_ADDSTRING, 0, (LPARAM)Tr(L"语法：自动检测", L"Syntax: Auto Detect"));
+                for (const Lang& l : kSyntaxLangs) {
+                    SendMessageW(ctx->syntaxCombo, CB_ADDSTRING, 0, (LPARAM)LangName(l));
+                }
+                SendMessageW(ctx->syntaxCombo, CB_SETCURSEL, 0, 0);
+                AddEditorTooltip(ctx, ctx->syntaxCombo, Tr(L"选择语法高亮", L"Choose syntax highlighting"));
+            }
 
             ctx->findEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
                                             WS_CHILD | ES_AUTOHSCROLL,
                                             0, 0, 10, 10, hwnd, (HMENU)(INT_PTR)IDC_ED_FIND, g_hInst, nullptr);
             if (ctx->findEdit) {
                 SendMessageW(ctx->findEdit, WM_SETFONT, (WPARAM)ctx->uiFont, TRUE);
+                SendMessageW(ctx->findEdit, EM_SETCUEBANNER, TRUE, (LPARAM)Tr(L"查找内容...", L"Find..."));
                 SetWindowSubclass(ctx->findEdit, EditorFindSubclass, 2, (DWORD_PTR)ctx);
             }
             ctx->status = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
@@ -1141,6 +1517,7 @@ static LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             LayoutEditor(ctx);
             UpdateStatus(ctx);
             UpdateTitle(ctx);
+            UpdateMenuChecks(ctx);
             SetFocus(ctx->edit);
             return 0;
         }
@@ -1175,12 +1552,53 @@ static LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             if (id == IDM_ED_COPY) { Sci(ctx->edit, SCI_COPY); return 0; }
             if (id == IDM_ED_PASTE) { Sci(ctx->edit, SCI_PASTE); return 0; }
             if (id == IDM_ED_SELECTALL) { Sci(ctx->edit, SCI_SELECTALL); return 0; }
+            if (id == IDC_ED_SYNTAX && code == CBN_SELCHANGE) {
+                int sel = (int)SendDlgItemMessageW(hwnd, IDC_ED_SYNTAX, CB_GETCURSEL, 0, 0);
+                ApplySyntaxChoice(ctx, sel);
+                UpdateMenuChecks(ctx);
+                return 0;
+            }
             if (id == IDM_ED_FIND) { ShowFindBar(ctx); return 0; }
+            if (id == IDM_ED_FINDNEXT) { FindTextDirection(ctx, false); return 0; }
+            if (id == IDM_ED_FINDPREV) { FindTextDirection(ctx, true); return 0; }
+            if (id == IDM_ED_ZOOMIN) { Sci(ctx->edit, SCI_ZOOMIN, 0, 0); UpdateMarginWidth(ctx); return 0; }
+            if (id == IDM_ED_ZOOMOUT) { Sci(ctx->edit, SCI_ZOOMOUT, 0, 0); UpdateMarginWidth(ctx); return 0; }
+            if (id == IDM_ED_ZOOMRESET) { Sci(ctx->edit, SCI_SETZOOM, 0, 0); UpdateMarginWidth(ctx); return 0; }
+            if (id == IDM_ED_WORDWRAP) {
+                ctx->wrap = !ctx->wrap;
+                Sci(ctx->edit, SCI_SETWRAPMODE, ctx->wrap ? SC_WRAP_WORD : SC_WRAP_NONE, 0);
+                UpdateMarginWidth(ctx);
+                UpdateMenuChecks(ctx);
+                return 0;
+            }
+            if (id == IDM_ED_EOL) {
+                ctx->usesCrlf = !ctx->usesCrlf;
+                UpdateMenuChecks(ctx);
+                if (ctx->status) SetWindowTextW(ctx->status, ctx->usesCrlf ? L"Line endings: CRLF" : L"Line endings: LF");
+                return 0;
+            }
+            if (id == IDM_ED_TRIM) { TrimTrailingWhitespace(ctx); return 0; }
+            if (id == IDM_ED_TABS) { TabsToSpaces(ctx); return 0; }
+            if (id == IDM_ED_SAVECLOSE) { SaveEditor(ctx, true); return 0; }
+            if (id == IDM_ED_SYNTAX_AUTO) {
+                ApplySyntaxChoice(ctx, 0);
+                if (ctx->syntaxCombo) SendMessageW(ctx->syntaxCombo, CB_SETCURSEL, 0, 0);
+                UpdateMenuChecks(ctx);
+                return 0;
+            }
+            if (id >= IDM_ED_SYNTAX_BASE && id < IDM_ED_SYNTAX_BASE + 64) {
+                int idx = id - IDM_ED_SYNTAX_BASE;
+                ApplySyntaxChoice(ctx, idx + 1);
+                if (ctx->syntaxCombo) SendMessageW(ctx->syntaxCombo, CB_SETCURSEL, idx + 1, 0);
+                UpdateMenuChecks(ctx);
+                return 0;
+            }
             if (id == IDM_ED_READONLY) {
                 ctx->readOnly = !ctx->readOnly;
                 Sci(ctx->edit, SCI_SETREADONLY, ctx->readOnly ? 1 : 0, 0);
                 UpdateTitle(ctx);
                 UpdateStatus(ctx);
+                UpdateMenuChecks(ctx);
                 return 0;
             }
             break;
@@ -1214,6 +1632,29 @@ static LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             }
             break;
         }
+        case WM_DRAWITEM: {
+            auto* di = (DRAWITEMSTRUCT*)lParam;
+            if (!di) break;
+            HDC dc = di->hDC;
+            RECT r = di->rcItem;
+            bool pressed = (di->itemState & ODS_SELECTED) != 0;
+            bool disabled = (di->itemState & ODS_DISABLED) != 0;
+            bool focused = (di->itemState & ODS_FOCUS) != 0;
+            HBRUSH bg = CreateSolidBrush(pressed ? RGB(214, 224, 238) : RGB(243, 243, 243));
+            FillRect(dc, &r, bg);
+            DeleteObject(bg);
+            HPEN bp = CreatePen(PS_SOLID, 1, focused ? RGB(70, 130, 200) : RGB(216, 220, 228));
+            HGDIOBJ op = SelectObject(dc, bp);
+            HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+            RoundRect(dc, r.left, r.top, r.right, r.bottom, 5, 5);
+            SelectObject(dc, ob); SelectObject(dc, op);
+            DeleteObject(bp);
+            DrawToolIcon(dc, (int)di->CtlID, (r.left + r.right) / 2, (r.top + r.bottom) / 2, disabled, pressed);
+            return TRUE;
+        }
+        case WM_INITMENUPOPUP:
+            if (ctx) UpdateMenuChecks(ctx);
+            return 0;
         case WM_CLOSE:
             CloseEditor(ctx);
             return 0;
