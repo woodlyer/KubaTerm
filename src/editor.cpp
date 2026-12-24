@@ -1348,6 +1348,8 @@ static void TabsToSpaces(EditorCtx* ctx) {
     SetSciTextKeepState(ctx, out);
 }
 
+static void SaveEditorPlacement(HWND hwnd);
+
 static LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     auto* ctx = reinterpret_cast<EditorCtx*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     switch (msg) {
@@ -1655,6 +1657,7 @@ static LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             CloseEditor(ctx);
             return 0;
         case WM_DESTROY:
+            SaveEditorPlacement(hwnd);
             if (ctx) {
                 if (ctx->highlightTimer) KillTimer(hwnd, 1);
                 if (ctx->menu) DestroyMenu(ctx->menu);
@@ -1664,6 +1667,91 @@ static LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             return 0;
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+static std::wstring EditorLayoutIniPath() {
+    return JoinPathW(GetAppDataDir(), L"editor_window.ini");
+}
+
+static int IniGetInt(const std::wstring& path, const wchar_t* key, int defVal) {
+    wchar_t buf[64] = {0};
+    if (GetPrivateProfileStringW(L"Editor", key, L"", buf, 63, path.c_str()) <= 0) return defVal;
+    return _wtoi(buf);
+}
+
+static void SaveEditorPlacement(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) return;
+    WINDOWPLACEMENT wp{};
+    wp.length = sizeof(wp);
+    if (!GetWindowPlacement(hwnd, &wp)) return;
+    bool maximized = (wp.showCmd == SW_SHOWMAXIMIZED);
+    RECT r = wp.rcNormalPosition;
+    int w = r.right - r.left, h = r.bottom - r.top;
+    if (w < 200 || h < 150) return;
+    std::wstring ini = EditorLayoutIniPath();
+    wchar_t num[32];
+    swprintf(num, 32, L"%d", (int)r.left);
+    WritePrivateProfileStringW(L"Editor", L"Left", num, ini.c_str());
+    swprintf(num, 32, L"%d", (int)r.top);
+    WritePrivateProfileStringW(L"Editor", L"Top", num, ini.c_str());
+    swprintf(num, 32, L"%d", w);
+    WritePrivateProfileStringW(L"Editor", L"Width", num, ini.c_str());
+    swprintf(num, 32, L"%d", h);
+    WritePrivateProfileStringW(L"Editor", L"Height", num, ini.c_str());
+    WritePrivateProfileStringW(L"Editor", L"Maximized", maximized ? L"1" : L"0", ini.c_str());
+}
+
+static bool RectUsableOnDesktop(const RECT& r) {
+    HMONITOR mon = MonitorFromRect(&r, MONITOR_DEFAULTTONULL);
+    if (!mon) return false;
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(mon, &mi)) return false;
+    RECT inter{};
+    if (!IntersectRect(&inter, &r, &mi.rcWork)) return false;
+    int iw = inter.right - inter.left;
+    int ih = inter.bottom - inter.top;
+    return iw >= 120 && ih >= 80;
+}
+
+static void ComputeEditorPlacement(HWND owner, int& x, int& y, int& w, int& h, bool& maximized) {
+    std::wstring ini = EditorLayoutIniPath();
+    w = IniGetInt(ini, L"Width", 980);
+    h = IniGetInt(ini, L"Height", 700);
+    x = IniGetInt(ini, L"Left", INT_MIN);
+    y = IniGetInt(ini, L"Top", INT_MIN);
+    maximized = IniGetInt(ini, L"Maximized", 0) != 0;
+    if (w < 480) w = 480;
+    if (h < 320) h = 320;
+    if (w > 4000) w = 4000;
+    if (h > 3000) h = 3000;
+    if (x != INT_MIN && y != INT_MIN) {
+        RECT r{x, y, x + w, y + h};
+        if (RectUsableOnDesktop(r)) return;
+    }
+    // First launch or saved position is off-screen: put the editor just left of KubaTerm.
+    HMONITOR mon = owner && IsWindow(owner) ? MonitorFromWindow(owner, MONITOR_DEFAULTTOPRIMARY)
+                                            : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(mon, &mi)) {
+        mi.rcWork = RECT{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    }
+    RECT ow{};
+    if (owner && IsWindow(owner)) GetWindowRect(owner, &ow);
+    else ow = RECT{mi.rcWork.left, mi.rcWork.top, mi.rcWork.left + 800, mi.rcWork.bottom};
+    x = ow.left - w - 12;
+    y = ow.top + ((ow.bottom - ow.top) - h) / 2;
+    const RECT& work = mi.rcWork;
+    if (x < work.left) {
+        // No room to the left: fall back to the right side, then clamp inside the work area.
+        x = ow.right + 12;
+        if (x + w > work.right) x = work.left + std::max(0, (((int)work.right - (int)work.left) - w) / 2);
+    }
+    if (y + h > work.bottom) y = work.bottom - h;
+    if (y < work.top) y = work.top;
+    if (x + w > work.right) x = work.right - w;
+    if (x < work.left) x = work.left;
 }
 
 void ShowInternalEditor(HWND owner, const std::wstring& localPath, const std::wstring& displayName,
@@ -1686,15 +1774,20 @@ void ShowInternalEditor(HWND owner, const std::wstring& localPath, const std::ws
     ctx->path = localPath;
     ctx->name = displayName;
     ctx->onSaved = std::move(onSaved);
-    HWND h = CreateWindowExW(0, kEditorClass, displayName.c_str(),
-                             WS_OVERLAPPEDWINDOW | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
-                             CW_USEDEFAULT, CW_USEDEFAULT, 980, 700,
-                             owner, nullptr, g_hInst, ctx);
-    if (!h) {
+    int x = 0, y = 0, w = 980, h = 700;
+    bool maximized = false;
+    ComputeEditorPlacement(owner, x, y, w, h, maximized);
+    // Independent top-level window (no owner) so clicking KubaTerm brings it above the editor.
+    HWND hwnd = CreateWindowExW(0, kEditorClass, displayName.c_str(),
+                                WS_OVERLAPPEDWINDOW | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+                                x, y, w, h,
+                                nullptr, nullptr, g_hInst, ctx);
+    if (!hwnd) {
         delete ctx;
         return;
     }
-    ShowWindow(h, SW_SHOW);
-    UpdateWindow(h);
+    ShowWindow(hwnd, maximized ? SW_SHOWMAXIMIZED : SW_SHOW);
+    UpdateWindow(hwnd);
+    SetForegroundWindow(hwnd);
     if (ctx->edit) SetFocus(ctx->edit);
 }

@@ -140,7 +140,7 @@ cd /d D:\tmp\KubaTerm
 build.bat
 ```
 
-版本号保存在根目录 `VERSION` 文件（格式 `主.次.修订`）。每次运行 `build.bat` 会自动把修订号加一，并将版本写入标题栏、关于窗口和 exe 属性（产品名称 `KubaTerm`、产品版本、版权 `KubaTerm.com`）。当前版本：`1.0.33`。
+版本号保存在根目录 `VERSION` 文件（格式 `主.次.修订`）。每次运行 `build.bat` 会自动把修订号加一，并将版本写入标题栏、关于窗口和 exe 属性（产品名称 `KubaTerm`、产品版本、版权 `KubaTerm.com`）。当前版本：`1.0.34`。
 
 或直接使用 CMake：
 
@@ -214,6 +214,7 @@ bin/
 - SFTP 支持目录递归上传/下载、取消/暂停/断点续传、远程属性/权限编辑与目录过滤排序。
 - 网络链路目前支持单级 SSH 跳板（跳板本身可再经 SOCKS5/HTTP 代理访问），暂不支持多级跳板链和 ProxyJump 配置文件导入；代理仅用于 SSH/SFTP 连接，不支持 UDP 转发。
 - 远程编辑使用系统默认关联程序打开临时副本，若编辑器写入方式特殊（替换而非原地写）可能不会触发自动回传，可手动重新上传。
+- 内置编辑器为独立窗口，不再始终置顶于 KubaTerm 之上；关闭时保存窗口位置/大小/最大化状态到 `%LOCALAPPDATA%\KubaTerm\editor_window.ini`，下次打开恢复，若位置已超出屏幕则显示在 KubaTerm 窗口左侧（左侧无空间时自动调整到可见区域）。
 - 仅实现 SSH 终端与 SFTP，不含 RDP/VNC/X11/FTP 等功能。
 - 配置保存在与 `KubaTerm.exe` 同目录的 `KubaTerm.ini`（便携模式），密码使用当前 Windows 用户的 DPAPI 加密。
 
