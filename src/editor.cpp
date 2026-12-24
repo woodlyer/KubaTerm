@@ -1,12 +1,15 @@
 #include "editor.h"
 #include <commctrl.h>
 #include <Scintilla.h>
+#include "markdown.h"
+#include "webview_preview.h"
 #include <windowsx.h>
 #include <unordered_set>
 #include <vector>
 
 static const wchar_t* kEditorClass = L"KubaTermEditorWindow";
 static const wchar_t* kGutterClass = L"KubaTermEditorGutter";
+static const wchar_t* kViewTabsClass = L"KubaTermEditorViewTabs";
 static const int IDC_ED_TEXT = 2301;
 static const int IDC_ED_SAVE = 2302;
 static const int IDC_ED_CLOSE = 2303;
@@ -14,6 +17,8 @@ static const int IDC_ED_STATUS = 2304;
 static const int IDC_ED_GUTTER = 2305;
 static const int IDC_ED_FIND = 2306;
 static const int IDC_ED_SYNTAX = 2307;
+static const int IDC_ED_VIEWTABS = 2308;
+static const int IDC_ED_PREVIEW = 2309;
 static const int IDM_ED_SAVE = 2401;
 static const int IDM_ED_CLOSE = 2402;
 static const int IDM_ED_UNDO = 2403;
@@ -36,7 +41,11 @@ static const int IDM_ED_FINDPREV = 2419;
 static const int IDM_ED_SYNTAX_AUTO = 2420;
 static const int IDM_ED_SAVECLOSE = 2421;
 static const int IDM_ED_SYNTAX_BASE = 2450;
+static const int IDM_ED_VIEW_SOURCE = 2422;
+static const int IDM_ED_VIEW_PREVIEW = 2423;
+static const int IDM_ED_VIEW_SPLIT = 2424;
 static const int kToolbarHeight = 34;
+static const int kViewTabHeight = 24;
 
 static const uint32_t C_DEFAULT = 0xD4D4D4;
 static const uint32_t C_COMMENT = 0x6A9955;
@@ -77,6 +86,11 @@ struct EditorCtx {
     HWND findEdit = nullptr;
     HWND tooltip = nullptr;
     HWND syntaxCombo = nullptr;
+    HWND viewTabs_ = nullptr;
+    HWND previewHost_ = nullptr;
+    HBRUSH previewBg_ = nullptr;
+    std::unique_ptr<WebViewPreview> webPreview_;
+    int viewMode_ = 0; // 0 = source, 1 = preview, 2 = split
     std::vector<HWND> toolButtons;
     HMENU menu = nullptr;
     HMENU viewMenu = nullptr;
@@ -946,6 +960,11 @@ static void UpdateMarginWidth(EditorCtx* ctx) {
 
 static void UpdateTitle(EditorCtx* ctx);
 static void UpdateStatus(EditorCtx* ctx);
+static void LayoutEditor(EditorCtx* ctx);
+static void UpdateMenuChecks(EditorCtx* ctx);
+static void SyncMarkdownUi(EditorCtx* ctx);
+static void SetEditorViewMode(EditorCtx* ctx, int mode);
+static void UpdateMarkdownPreview(EditorCtx* ctx);
 
 static void DrawToolIcon(HDC dc, int id, int cx, int cy, bool disabled, bool pressed) {
     auto col = [&](int r, int g, int b) -> COLORREF {
@@ -1120,6 +1139,12 @@ static void UpdateMenuChecks(EditorCtx* ctx) {
         CheckMenuItem(ctx->menu, IDM_ED_SYNTAX_BASE + i,
                       MF_BYCOMMAND | (ctx->syntaxOverride == i ? MF_CHECKED : MF_UNCHECKED));
     }
+    bool md = (ctx->lang == Lang::Markdown);
+    EnableMenuItem(ctx->menu, IDM_ED_VIEW_PREVIEW, MF_BYCOMMAND | (md ? MF_ENABLED : MF_GRAYED));
+    EnableMenuItem(ctx->menu, IDM_ED_VIEW_SPLIT, MF_BYCOMMAND | (md ? MF_ENABLED : MF_GRAYED));
+    CheckMenuItem(ctx->menu, IDM_ED_VIEW_SOURCE, MF_BYCOMMAND | ((md && ctx->viewMode_ == 0) || !md ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(ctx->menu, IDM_ED_VIEW_PREVIEW, MF_BYCOMMAND | ((md && ctx->viewMode_ == 1) ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(ctx->menu, IDM_ED_VIEW_SPLIT, MF_BYCOMMAND | ((md && ctx->viewMode_ == 2) ? MF_CHECKED : MF_UNCHECKED));
 }
 
 static void ApplySyntaxChoice(EditorCtx* ctx, int sel) {
@@ -1136,6 +1161,7 @@ static void ApplySyntaxChoice(EditorCtx* ctx, int sel) {
         }
     }
     HighlightDocument(ctx);
+    SyncMarkdownUi(ctx);
     UpdateTitle(ctx);
     UpdateStatus(ctx);
 }
@@ -1166,8 +1192,43 @@ static void LayoutEditor(EditorCtx* ctx) {
     int W = rc.right - rc.left;
     int H = rc.bottom - rc.top;
     const int barH = 24;
-    int editH = std::max(20, H - kToolbarHeight - barH);
-    if (ctx->edit) MoveWindow(ctx->edit, 0, kToolbarHeight, W, editH, TRUE);
+    bool md = (ctx->lang == Lang::Markdown);
+    int contentTop = kToolbarHeight + (md ? kViewTabHeight : 0);
+    int editH = std::max(20, H - contentTop - barH);
+    if (ctx->viewTabs_) {
+        MoveWindow(ctx->viewTabs_, 0, kToolbarHeight, W, kViewTabHeight, TRUE);
+        ShowWindow(ctx->viewTabs_, md ? SW_SHOW : SW_HIDE);
+    }
+    int splitW = 0;
+    if (md && ctx->viewMode_ == 2) {
+        splitW = std::max(220, std::min(std::max(220, W - 220), (W * 45) / 100));
+        if (splitW > W - 140) splitW = std::max(80, W - 140);
+    }
+    bool showPrev = md && ctx->viewMode_ != 0;
+    if (ctx->previewHost_) {
+        if (showPrev) {
+            int pw = (ctx->viewMode_ == 1) ? W : splitW;
+            int px = (ctx->viewMode_ == 1) ? 0 : (W - splitW);
+            MoveWindow(ctx->previewHost_, px, contentTop, std::max(40, pw), editH, TRUE);
+            ShowWindow(ctx->previewHost_, SW_SHOW);
+            if (ctx->webPreview_) {
+                ctx->webPreview_->resize(std::max(40, pw), editH);
+                ctx->webPreview_->setVisible(true);
+            }
+        } else {
+            ShowWindow(ctx->previewHost_, SW_HIDE);
+            if (ctx->webPreview_) ctx->webPreview_->setVisible(false);
+        }
+    }
+    if (ctx->edit) {
+        if (showPrev && ctx->viewMode_ == 1) {
+            ShowWindow(ctx->edit, SW_HIDE);
+        } else {
+            ShowWindow(ctx->edit, SW_SHOW);
+            int ew = showPrev ? std::max(120, W - splitW - 4) : W;
+            MoveWindow(ctx->edit, 0, contentTop, ew, editH, TRUE);
+        }
+    }
     UpdateMarginWidth(ctx);
     int bx = 4;
     for (HWND b : ctx->toolButtons) {
@@ -1191,6 +1252,114 @@ static void LayoutEditor(EditorCtx* ctx) {
     if (ctx->status) {
         MoveWindow(ctx->status, statusLeft, H - barH + 1, std::max(50, W - statusLeft - 8), barH - 2, TRUE);
     }
+}
+
+static void EnsurePreviewCreated(EditorCtx* ctx) {
+    if (!ctx || !ctx->previewHost_ || ctx->webPreview_) return;
+    ctx->webPreview_ = std::make_unique<WebViewPreview>();
+    std::wstring fallback = Tr(L"无法初始化 WebView2 Markdown 预览。\n请确认已安装 Microsoft Edge WebView2 Runtime。",
+                               L"Unable to initialize WebView2 Markdown preview.\nPlease make sure Microsoft Edge WebView2 Runtime is installed.");
+    ctx->webPreview_->create(ctx->previewHost_, fallback);
+}
+
+static void UpdateMarkdownPreview(EditorCtx* ctx) {
+    if (!ctx || !ctx->edit || !ctx->webPreview_ || ctx->lang != Lang::Markdown) return;
+    std::wstring md = GetSciTextWide(ctx->edit);
+    std::string htmlUtf8 = RenderMarkdownHtmlUtf8(WideToUtf8(md), WideToUtf8(ctx->name));
+    ctx->webPreview_->setHtml(Utf8ToWide(htmlUtf8));
+}
+
+static void SyncMarkdownUi(EditorCtx* ctx) {
+    if (!ctx) return;
+    bool md = (ctx->lang == Lang::Markdown);
+    if (!md) ctx->viewMode_ = 0;
+    if (md && ctx->viewMode_ != 0) EnsurePreviewCreated(ctx);
+    LayoutEditor(ctx);
+    if (md && ctx->viewMode_ != 0) UpdateMarkdownPreview(ctx);
+    UpdateMenuChecks(ctx);
+    if (ctx->viewTabs_) InvalidateRect(ctx->viewTabs_, nullptr, TRUE);
+}
+
+static void SetEditorViewMode(EditorCtx* ctx, int mode) {
+    if (!ctx) return;
+    if (ctx->lang != Lang::Markdown) mode = 0;
+    ctx->viewMode_ = mode;
+    if (mode != 0) EnsurePreviewCreated(ctx);
+    LayoutEditor(ctx);
+    if (mode != 0) UpdateMarkdownPreview(ctx);
+    UpdateMenuChecks(ctx);
+    if (ctx->viewTabs_) InvalidateRect(ctx->viewTabs_, nullptr, TRUE);
+    if (mode == 1 && ctx->previewHost_) SetFocus(ctx->previewHost_);
+    else if (mode != 1 && ctx->edit) SetFocus(ctx->edit);
+}
+
+static LRESULT CALLBACK ViewTabsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto* ctx = reinterpret_cast<EditorCtx*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    switch (msg) {
+        case WM_NCCREATE: {
+            auto* cs = (CREATESTRUCTW*)lParam;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
+            return TRUE;
+        }
+        case WM_ERASEBKGND: return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC dc = BeginPaint(hwnd, &ps);
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            HBRUSH bg = CreateSolidBrush(RGB(243, 243, 243));
+            FillRect(dc, &rc, bg);
+            DeleteObject(bg);
+            HBRUSH line = CreateSolidBrush(RGB(205, 205, 205));
+            RECT bottom{0, rc.bottom - 1, rc.right, rc.bottom};
+            FillRect(dc, &bottom, line);
+            DeleteObject(line);
+            const wchar_t* labels[3] = {
+                Tr(L"源码", L"Source"),
+                Tr(L"Markdown 预览", L"Preview"),
+                Tr(L"分屏对照", L"Split")
+            };
+            int tabW = 96;
+            int active = ctx ? ctx->viewMode_ : 0;
+            HGDIOBJ oldFont = SelectObject(dc, ctx && ctx->uiFont ? ctx->uiFont : GetStockObject(DEFAULT_GUI_FONT));
+            SetBkMode(dc, TRANSPARENT);
+            for (int i = 0; i < 3; ++i) {
+                RECT tr{i * tabW, 0, (i + 1) * tabW, rc.bottom};
+                if (i == active) {
+                    HBRUSH wb = CreateSolidBrush(RGB(255, 255, 255));
+                    FillRect(dc, &tr, wb);
+                    DeleteObject(wb);
+                    HBRUSH ab = CreateSolidBrush(RGB(45, 135, 235));
+                    RECT al{tr.left, rc.bottom - 2, tr.right, rc.bottom};
+                    FillRect(dc, &al, ab);
+                    DeleteObject(ab);
+                }
+                SetTextColor(dc, i == active ? RGB(25, 30, 36) : RGB(90, 96, 105));
+                DrawTextW(dc, labels[i], -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                if (i > 0) {
+                    HPEN sp = CreatePen(PS_SOLID, 1, RGB(220, 220, 220));
+                    HGDIOBJ op = SelectObject(dc, sp);
+                    MoveToEx(dc, tr.left, 4, nullptr);
+                    LineTo(dc, tr.left, rc.bottom - 4);
+                    SelectObject(dc, op);
+                    DeleteObject(sp);
+                }
+            }
+            SelectObject(dc, oldFont);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_LBUTTONDOWN: {
+            if (ctx) {
+                int x = GET_X_LPARAM(lParam);
+                int idx = x / 96;
+                if (idx >= 0 && idx < 3) SetEditorViewMode(ctx, idx);
+            }
+            return 0;
+        }
+        default: break;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
 static bool SaveEditor(EditorCtx* ctx, bool closeAfter) {
@@ -1281,6 +1450,10 @@ static LRESULT CALLBACK EditorSciSubclass(HWND hwnd, UINT msg, WPARAM wParam, LP
         bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
         if (ctrl && wParam == 'S') { SaveEditor(ctx, false); return 0; }
         if (ctrl && wParam == 'F') { ShowFindBar(ctx); return 0; }
+        if (ctrl && shift && (wParam == 'P' || wParam == 'p')) {
+            SetEditorViewMode(ctx, ctx->viewMode_ == 0 ? 1 : 0);
+            return 0;
+        }
         if (!ctrl && wParam == VK_F3) { FindTextDirection(ctx, shift); return 0; }
         if (ctrl && (wParam == VK_ADD || wParam == VK_OEM_PLUS)) { Sci(ctx->edit, SCI_ZOOMIN, 0, 0); UpdateMarginWidth(ctx); return 0; }
         if (ctrl && (wParam == VK_SUBTRACT || wParam == VK_OEM_MINUS)) { Sci(ctx->edit, SCI_ZOOMOUT, 0, 0); UpdateMarginWidth(ctx); return 0; }
@@ -1390,6 +1563,10 @@ static LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             AppendMenuW(bar, MF_POPUP, (UINT_PTR)sm, Tr(L"搜索(&S)", L"&Search"));
 
             HMENU vm = CreatePopupMenu();
+            AppendMenuW(vm, MF_STRING, IDM_ED_VIEW_SOURCE, Tr(L"源码", L"&Source"));
+            AppendMenuW(vm, MF_STRING, IDM_ED_VIEW_PREVIEW, Tr(L"Markdown 预览\tCtrl+Shift+P", L"&Markdown Preview\tCtrl+Shift+P"));
+            AppendMenuW(vm, MF_STRING, IDM_ED_VIEW_SPLIT, Tr(L"分屏对照", L"&Split View"));
+            AppendMenuW(vm, MF_SEPARATOR, 0, nullptr);
             AppendMenuW(vm, MF_STRING, IDM_ED_WORDWRAP, Tr(L"自动折行", L"Word &Wrap"));
             AppendMenuW(vm, MF_SEPARATOR, 0, nullptr);
             AppendMenuW(vm, MF_STRING, IDM_ED_ZOOMIN, Tr(L"放大\tCtrl+Plus", L"Zoom &In\tCtrl+Plus"));
@@ -1430,6 +1607,15 @@ static LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPCHILDREN,
                                         0, kToolbarHeight, 100, 100, hwnd, (HMENU)(INT_PTR)IDC_ED_TEXT, g_hInst, nullptr);
             if (!ctx->edit) return -1;
+            ctx->previewBg_ = CreateSolidBrush(RGB(30, 30, 30));
+            ctx->viewTabs_ = CreateWindowExW(0, kViewTabsClass, L"", WS_CHILD | WS_CLIPSIBLINGS,
+                                             0, kToolbarHeight, 100, kViewTabHeight, hwnd, (HMENU)(INT_PTR)IDC_ED_VIEWTABS, g_hInst, ctx);
+            ctx->previewHost_ = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX | WS_CLIPSIBLINGS,
+                                                0, kToolbarHeight, 100, 100, hwnd, (HMENU)(INT_PTR)IDC_ED_PREVIEW, g_hInst, nullptr);
+            if (ctx->previewHost_) {
+                if (ctx->uiFont) SendMessageW(ctx->previewHost_, WM_SETFONT, (WPARAM)ctx->uiFont, TRUE);
+                ShowWindow(ctx->previewHost_, SW_HIDE);
+            }
             SetWindowSubclass(ctx->edit, EditorSciSubclass, 1, (DWORD_PTR)ctx);
             SetupScintillaStyles(ctx);
             UpdateFindTextStyle(ctx);
@@ -1513,9 +1699,9 @@ static LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             Sci(ctx->edit, SCI_SETSEL, 0, 0);
             UpdateMarginWidth(ctx);
             LayoutEditor(ctx);
+            SyncMarkdownUi(ctx);
             UpdateStatus(ctx);
             UpdateTitle(ctx);
-            UpdateMenuChecks(ctx);
             SetFocus(ctx->edit);
             return 0;
         }
@@ -1533,6 +1719,7 @@ static LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 UpdateMarginWidth(ctx);
                 UpdateStatus(ctx);
                 UpdateTitle(ctx);
+                if (ctx->lang == Lang::Markdown && ctx->viewMode_ != 0) UpdateMarkdownPreview(ctx);
                 return 0;
             }
             break;
@@ -1557,6 +1744,9 @@ static LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 return 0;
             }
             if (id == IDM_ED_FIND) { ShowFindBar(ctx); return 0; }
+            if (id == IDM_ED_VIEW_SOURCE) { SetEditorViewMode(ctx, 0); return 0; }
+            if (id == IDM_ED_VIEW_PREVIEW) { SetEditorViewMode(ctx, 1); return 0; }
+            if (id == IDM_ED_VIEW_SPLIT) { SetEditorViewMode(ctx, 2); return 0; }
             if (id == IDM_ED_FINDNEXT) { FindTextDirection(ctx, false); return 0; }
             if (id == IDM_ED_FINDPREV) { FindTextDirection(ctx, true); return 0; }
             if (id == IDM_ED_ZOOMIN) { Sci(ctx->edit, SCI_ZOOMIN, 0, 0); UpdateMarginWidth(ctx); return 0; }
@@ -1653,6 +1843,15 @@ static LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         case WM_INITMENUPOPUP:
             if (ctx) UpdateMenuChecks(ctx);
             return 0;
+        case WM_CTLCOLORSTATIC: {
+            if (ctx && (HWND)lParam == ctx->previewHost_ && ctx->previewBg_) {
+                HDC dc = (HDC)wParam;
+                SetTextColor(dc, RGB(210, 212, 216));
+                SetBkColor(dc, RGB(30, 30, 30));
+                return (LRESULT)ctx->previewBg_;
+            }
+            break;
+        }
         case WM_CLOSE:
             CloseEditor(ctx);
             return 0;
@@ -1660,6 +1859,8 @@ static LRESULT CALLBACK EditorWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             SaveEditorPlacement(hwnd);
             if (ctx) {
                 if (ctx->highlightTimer) KillTimer(hwnd, 1);
+                ctx->webPreview_.reset();
+                if (ctx->previewBg_) { DeleteObject(ctx->previewBg_); ctx->previewBg_ = nullptr; }
                 if (ctx->menu) DestroyMenu(ctx->menu);
                 delete ctx;
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -1768,6 +1969,15 @@ void ShowInternalEditor(HWND owner, const std::wstring& localPath, const std::ws
         wc.lpszClassName = kEditorClass;
         wc.hIcon = LoadIconW(g_hInst, MAKEINTRESOURCEW(101));
         RegisterClassExW(&wc);
+        WNDCLASSEXW wc2{};
+        wc2.cbSize = sizeof(wc2);
+        wc2.style = CS_HREDRAW | CS_VREDRAW;
+        wc2.lpfnWndProc = ViewTabsWndProc;
+        wc2.hInstance = g_hInst;
+        wc2.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc2.hbrBackground = nullptr;
+        wc2.lpszClassName = kViewTabsClass;
+        RegisterClassExW(&wc2);
         registered = true;
     }
     auto* ctx = new EditorCtx();

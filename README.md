@@ -65,6 +65,7 @@ KubaTerm 是一个轻量级 Windows 原生桌面 SSH 终端与 SFTP 客户端，
 - 远程目录列表：名称、大小、修改时间、所有者、所属组、权限/图标；目录优先排序。
 - **文件冲突处理**：上传/下载遇到同名文件时弹窗选择 覆盖 / 跳过 / 保留两者（自动重命名），并支持“对后续所有文件应用”。
 - **传输队列面板**：显示排队中/进行中/完成/失败/已取消任务及进度；支持重试失败任务、清除已完成任务、右键菜单，并可通过工具栏按钮隐藏/显示。
+- **Markdown 预览**：内置编辑器打开 `.md`/`.markdown` 文件时显示“源码 / Markdown 预览 / 分屏对照”标签页（`视图`菜单或 `Ctrl+Shift+P` 切换），使用 md4c 解析并由 WebView2 渲染（标题、列表、任务列表、代码块、表格、引用、链接、图片等），编辑时自动刷新，外部链接用系统浏览器打开，WebView2 运行数据放在 `%LOCALAPPDATA%\KubaTerm\WebView2\`。
 - **远程文件打开/编辑**：右键“用默认编辑器打开”或双击文件使用基于 Scintilla 的内置语法高亮编辑器（类 MobaXterm，支持 Shift 选择/多选区、原生撤销重做与剪贴板、C/C++、C#、Java、Kotlin、Go、Rust、Python、JS/TS、PHP、Ruby、Perl、Lua、Shell、PowerShell、Batch、SQL、JSON、XML/HTML、CSS、Markdown、INI/配置、YAML 等；带行号、内置工具栏按钮、菜单（文件/编辑/搜索/视图/格式/编码/语法）、查找/查找上下一个、缩放、自动折行、只读预览、语法手动切换、删除行尾空白、制表符转空格、保存后直接回传）；右键“打开”调用 Windows 系统自带应用选择窗口；“打开/再次编辑”会直接覆盖本地临时副本，不再弹出文件冲突；支持“复制文件路径到终端”。
 - **SFTP 工具栏**：使用自绘彩色矢量图标（返回上级、下载、上传、刷新、新建文件夹、删除、取消、队列开关），按钮 24×24，默认面板宽度下一行显示；路径栏为可下拉的历史/常用路径组合框（`/`、`/tmp`、`/var/log`、`/etc` 及访问记录）。
 - 导航：双击进入目录、Up、路径栏回车跳转、刷新/重连。
@@ -140,7 +141,7 @@ cd /d D:\tmp\KubaTerm
 build.bat
 ```
 
-版本号保存在根目录 `VERSION` 文件（格式 `主.次.修订`）。每次运行 `build.bat` 会自动把修订号加一，并将版本写入标题栏、关于窗口和 exe 属性（产品名称 `KubaTerm`、产品版本、版权 `KubaTerm.com`）。当前版本：`1.0.34`。
+版本号保存在根目录 `VERSION` 文件（格式 `主.次.修订`）。每次运行 `build.bat` 会自动把修订号加一，并将版本写入标题栏、关于窗口和 exe 属性（产品名称 `KubaTerm`、产品版本、版权 `KubaTerm.com`）。当前版本：`1.0.35`。
 
 或直接使用 CMake：
 
@@ -155,6 +156,8 @@ cmake --build build --config Release --parallel
 
 第三方组件：
 - `Scintilla` 4.4.4（内置编辑器内核，编译为静态库嵌入 exe）
+- `md4c`（Markdown → HTML，MIT 许可，源码内置）
+- `Microsoft Edge WebView2 SDK`（Markdown 预览宿主，静态 Loader，运行时使用系统 WebView2/Edge）
 - `libghostty-vt`（MIT 许可，编译时以资源形式嵌入 exe）
 - `libssh2` 1.11.x（当前预编为 WinCNG 后端，BSD 许可，编译时以资源形式嵌入 exe；建议后续替换为 OpenSSL 3 后端以原生支持 Ed25519 与新版 OpenSSH 私钥）
 - `zlib`（zlib 许可）
@@ -194,6 +197,8 @@ third_party/
   licenses/ LICENSE, zlib-LICENSE.txt（编译时嵌入 exe，可在“帮助 > 开源许可”查看）
   libssh2.lib / libssh2.def
   scintilla/  Scintilla 4.4.4 源码（内置编辑器）
+  md4c/       md4c 源码（Markdown 解析）
+  webview2/   WebView2 SDK 头文件与 WebView2LoaderStatic.lib
 bin/
   KubaTerm.exe（单个独立 exe；运行时自动生成 KubaTerm.ini / KubaTerm.log）
 ```

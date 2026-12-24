@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(KubaTerm VERSION 1.0.0 LANGUAGES CXX RC)
+project(KubaTerm VERSION 1.0.0 LANGUAGES C CXX RC)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -30,6 +30,8 @@ set(KUBATERM_SOURCES
     src/app.cpp
     src/editor.cpp
     src/highlight_syntax.cpp
+    src/markdown.cpp
+    src/webview_preview.cpp
     src/app.rc
 )
 
@@ -81,6 +83,14 @@ target_include_directories(KubaTerm PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_BINARY_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/md4c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/webview2/include"
+)
+
+target_sources(KubaTerm PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/md4c/md4c.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/md4c/md4c-html.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/md4c/entity.c"
 )
 
 target_compile_definitions(KubaTerm PRIVATE
@@ -94,6 +104,7 @@ target_compile_definitions(KubaTerm PRIVATE
 if(MSVC)
     target_compile_options(KubaTerm PRIVATE
         $<$<COMPILE_LANGUAGE:CXX>:/utf-8 /W3 /EHsc>
+        $<$<COMPILE_LANGUAGE:C>:/utf-8 /W0>
     )
     target_link_options(KubaTerm PRIVATE
         /SUBSYSTEM:WINDOWS
@@ -109,6 +120,7 @@ endif()
 
 target_link_libraries(KubaTerm PRIVATE
     scintilla
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/webview2/lib/WebView2LoaderStatic.lib"
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libssh2.lib"
     delayimp
     bcrypt
@@ -127,6 +139,7 @@ target_link_libraries(KubaTerm PRIVATE
     comdlg32
     uuid
     shlwapi
+    version
 )
 
 set_target_properties(KubaTerm PROPERTIES
