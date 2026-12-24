@@ -749,7 +749,7 @@ void App::Impl::Layout() {
 
     int rightX = sideW + gap;
     int rightW = std::max(1, W - rightX);
-    int tabX = sidebarW;
+    int tabX = showSidebar ? rightX : sidebarW;
     if (tabBar_) MoveWindow(tabBar_, tabX, kTitleBarHeight, std::max(1, W - tabX), tabH, TRUE);
 
     for (int i = 0; i < (int)sessions_.size(); ++i) {
