@@ -40,6 +40,7 @@ public:
     std::function<void(const std::string& path, bool isDir)> onDelete;
     std::function<void(const std::string& oldPath, const std::string& newPath)> onRename;
     std::function<void(const std::string& remote, const std::wstring& name)> onOpenRemoteInternal;
+    std::function<void(const std::string& remote, const std::wstring& name)> onOpenRemoteSystem;
     std::function<void(const std::string& remote, const std::wstring& name)> onEditRemote;
     std::function<void(const std::string& remote, const std::wstring& name)> onOpenRemoteDefault;
     std::function<void(const std::string& remote, const std::wstring& name, const std::wstring& program)> onEditRemoteWith;

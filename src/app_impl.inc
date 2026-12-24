@@ -583,6 +583,33 @@ void App::Impl::OnSftpResult(SftpResult* r) {
                         UpdateTransfersPanel(s);
                         break;
                     }
+                    if (pe.program == L"__openwith__") {
+                        OPENASINFO oi{};
+                        oi.pcszFile = pe.local.c_str();
+                        oi.pcszClass = nullptr;
+                        oi.oaifInFlags = OAIF_ALLOW_REGISTRATION | OAIF_EXEC;
+                        HRESULT ohr = SHOpenWithDialog(hwnd_, &oi);
+                        if (FAILED(ohr)) {
+                            ShellExecuteW(hwnd_, L"openas", pe.local.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                        }
+                        EditWatch w;
+                        w.sessionId = pe.sessionId;
+                        w.remote = pe.remote;
+                        w.local = pe.local;
+                        WIN32_FILE_ATTRIBUTE_DATA fad{};
+                        if (GetFileAttributesExW(w.local.c_str(), GetFileExInfoStandard, &fad)) {
+                            w.mtime = fad.ftLastWriteTime;
+                            w.size = ((uint64_t)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+                        }
+                        editWatches_.push_back(w);
+                        SetTimer(hwnd_, 3, 1500, nullptr);
+                        s->sf.status = std::wstring(Tr(L"正在编辑 ", L"Editing ")) +
+                                       Utf8ToWide(RemoteBaseName(pe.remote)) +
+                                       Tr(L"（保存后自动上传）", L" (auto upload on save)");
+                        s->sf.busy = (s->sftpPending > 0);
+                        UpdateTransfersPanel(s);
+                        break;
+                    }
                     std::wstring program = pe.program;
                     if (program.empty()) {
                         std::wstring ext = L"*";

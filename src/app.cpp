@@ -1511,7 +1511,7 @@ void App::Impl::RetryTransfer(Session* s, int jobId) {
             break;
         case 6:
             s->sftpPending++;
-            newId = s->sftp->download(item->remote, item->local);
+            newId = s->sftp->download(item->remote, item->local, 0);
             pendingEdits_[newId] = PendingEdit{s->id, item->remote, item->local, item->title};
             break;
         default:
@@ -1545,7 +1545,7 @@ std::wstring App::Impl::BuildEditTempPath(int sessionId, const std::wstring& nam
 void App::Impl::OpenRemoteBuiltin(Session* s, const std::string& remote, const std::wstring& name) {
     if (!s || !s->sftp || !s->sf.connected) return;
     std::wstring local = BuildEditTempPath(s->id, name);
-    int jobId = s->sftp->download(remote, local);
+    int jobId = s->sftp->download(remote, local, 0);
     s->sftpPending++;
     s->sf.busy = true;
     pendingEdits_[jobId] = PendingEdit{s->id, remote, local, name, L"__internal__"};
@@ -1569,9 +1569,11 @@ void App::Impl::EditRemoteFile(Session* s, const std::string& remote, const std:
         if (program.empty()) program = config.externalEditor;
     } else if (program == L"__default__") {
         program = config.externalEditor;
+    } else if (program == L"__openwith__") {
+        // Handled by the Windows "Open with" chooser after download.
     }
     std::wstring local = BuildEditTempPath(s->id, name);
-    int jobId = s->sftp->download(remote, local);
+    int jobId = s->sftp->download(remote, local, 0);
     s->sftpPending++;
     s->sf.busy = true;
     pendingEdits_[jobId] = PendingEdit{s->id, remote, local, name, program};
@@ -1719,6 +1721,10 @@ void App::Impl::SetupSftpCallbacks() {
     sftpPanel_->onOpenRemoteInternal = [this](const std::string& remote, const std::wstring& name) {
         Session* s = ActiveSession();
         OpenRemoteBuiltin(s, remote, name);
+    };
+    sftpPanel_->onOpenRemoteSystem = [this](const std::string& remote, const std::wstring& name) {
+        Session* s = ActiveSession();
+        EditRemoteFile(s, remote, name, L"__openwith__");
     };
     sftpPanel_->onEditRemote = [this](const std::string& remote, const std::wstring& name) {
         Session* s = ActiveSession();

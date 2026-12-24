@@ -1303,8 +1303,7 @@ void SftpPanel::Impl::showRemoteContextMenu(int screenX, int screenY) {
     if (!menu) return;
     bool canEdit = (sel.size() == 1 && !sel[0].isDir);
     AppendMenuW(menu, MF_STRING | (canEdit ? MF_ENABLED : MF_GRAYED), 20, Tr(L"打开", L"Open"));
-    AppendMenuW(menu, MF_STRING | (canEdit ? MF_ENABLED : MF_GRAYED), 21, Tr(L"用默认文本编辑器打开", L"Open with default text editor"));
-    AppendMenuW(menu, MF_STRING | (canEdit ? MF_ENABLED : MF_GRAYED), 10, Tr(L"打开方式...", L"Open with..."));
+    AppendMenuW(menu, MF_STRING | (canEdit ? MF_ENABLED : MF_GRAYED), 21, Tr(L"用默认编辑器打开", L"Open with default editor"));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     bool hasFiles = false;
     for (auto& e : sel) if (!e.isDir) hasFiles = true;
@@ -1323,16 +1322,10 @@ void SftpPanel::Impl::showRemoteContextMenu(int screenX, int screenY) {
     DestroyMenu(menu);
     if (cmd == 20 && sel.size() == 1 && !sel[0].isDir) {
         std::string remote = RemoteJoin(path_, sel[0].name);
-        if (owner_ && owner_->onOpenRemoteInternal) owner_->onOpenRemoteInternal(remote, Utf8ToWide(sel[0].name));
+        if (owner_ && owner_->onOpenRemoteSystem) owner_->onOpenRemoteSystem(remote, Utf8ToWide(sel[0].name));
     } else if (cmd == 21 && sel.size() == 1 && !sel[0].isDir) {
         std::string remote = RemoteJoin(path_, sel[0].name);
-        if (owner_ && owner_->onOpenRemoteDefault) owner_->onOpenRemoteDefault(remote, Utf8ToWide(sel[0].name));
-    } else if (cmd == 10 && sel.size() == 1 && !sel[0].isDir) {
-        std::wstring program = PickOpenFile(hwnd_, false, nullptr);
-        if (!program.empty()) {
-            std::string remote = RemoteJoin(path_, sel[0].name);
-            if (owner_ && owner_->onEditRemoteWith) owner_->onEditRemoteWith(remote, Utf8ToWide(sel[0].name), program);
-        }
+        if (owner_ && owner_->onOpenRemoteInternal) owner_->onOpenRemoteInternal(remote, Utf8ToWide(sel[0].name));
     } else if (cmd == 3) {
         doRename();
     } else if (cmd == 4) {

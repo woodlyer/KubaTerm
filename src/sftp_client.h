@@ -38,7 +38,7 @@ public:
     void stop();
 
     int list(const std::string& path);
-    int download(const std::string& remote, const std::wstring& local);
+    int download(const std::string& remote, const std::wstring& local, int conflictMode = -1);
     int downloadDir(const std::string& remoteDir, const std::wstring& localDir);
     int upload(const std::wstring& local, const std::string& remote, int conflictMode = -1);
     int mkdir(const std::string& path);

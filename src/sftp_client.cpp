@@ -60,8 +60,8 @@ void SftpClient::postResult(std::unique_ptr<SftpResult> r) {
 int SftpClient::list(const std::string& path) {
     Job j; j.type = Job::List; j.remote = path; return enqueue(j);
 }
-int SftpClient::download(const std::string& remote, const std::wstring& local) {
-    Job j; j.type = Job::Download; j.remote = remote; j.local = local; return enqueue(j);
+int SftpClient::download(const std::string& remote, const std::wstring& local, int conflictMode) {
+    Job j; j.type = Job::Download; j.remote = remote; j.local = local; j.conflictMode = conflictMode; return enqueue(j);
 }
 int SftpClient::downloadDir(const std::string& remoteDir, const std::wstring& localDir) {
     Job j; j.type = Job::DownloadDir; j.remote = remoteDir; j.local = localDir; return enqueue(j);
