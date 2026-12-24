@@ -78,6 +78,7 @@ void WebViewPreview::create(HWND host, const std::wstring& fallbackText) {
                                     settings->put_AreDevToolsEnabled(FALSE);
                                     settings->put_IsStatusBarEnabled(FALSE);
                                     settings->put_AreDefaultContextMenusEnabled(TRUE);
+                                    settings->put_IsScriptEnabled(FALSE);
                                 }
                                 EventRegistrationToken token{};
                                 self->webview->add_NavigationStarting(

@@ -21,13 +21,116 @@ static void AppendHtmlChunk(const MD_CHAR* text, MD_SIZE size, void* userdata) {
     out->append(text, size);
 }
 
+static std::string SanitizeHtml(const std::string& html) {
+    std::string out;
+    out.reserve(html.size());
+    bool insideDangerous = false;
+    std::string dangerousName;
+    size_t i = 0;
+    while (i < html.size()) {
+        if (!insideDangerous && html[i] == '<') {
+            size_t end = html.find('>', i + 1);
+            if (end == std::string::npos) { out.append(html, i, std::string::npos); break; }
+            std::string raw = html.substr(i, end - i + 1);
+            std::string inner = html.substr(i + 1, end - i - 1);
+            size_t p = 0;
+            while (p < inner.size() && (inner[p] == ' ' || inner[p] == '\t' || inner[p] == '\r' || inner[p] == '\n')) ++p;
+            bool closing = false;
+            if (p < inner.size() && inner[p] == '/') { closing = true; ++p; }
+            size_t ns = p;
+            while (p < inner.size() && ((inner[p] >= 'A' && inner[p] <= 'Z') || (inner[p] >= 'a' && inner[p] <= 'z') || (inner[p] >= '0' && inner[p] <= '9'))) ++p;
+            std::string tag = inner.substr(ns, p - ns);
+            for (char& c : tag) if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+            static const char* blocked[] = {"iframe", "object", "embed", "applet", "base", "link", "meta", "form"};
+            bool blockedTag = false;
+            for (const char* b : blocked) if (tag == b) { blockedTag = true; break; }
+            if (blockedTag) {
+                if (!closing && (tag == "iframe" || tag == "object" || tag == "embed" || tag == "applet")) {
+                    insideDangerous = true;
+                    dangerousName = tag;
+                }
+                i = end + 1;
+                continue;
+            }
+            // Strip inline event handler attributes even though WebView2 scripts are disabled.
+            if (!closing && !tag.empty()) {
+                std::string cleaned = "<";
+                if (closing) cleaned += "/";
+                cleaned += inner;
+                // simple attribute event strip: remove on...="..." / on...='...' / on...=bare
+                size_t pos = 0;
+                std::string safeInner = inner;
+                std::string resultInner;
+                while (pos < safeInner.size()) {
+                    size_t next = pos;
+                    while (next < safeInner.size() && safeInner[next] != '>' ) {
+                        size_t attrStart = next;
+                        while (next < safeInner.size() && (safeInner[next] == ' ' || safeInner[next] == '\t')) ++next;
+                        if (next >= safeInner.size()) { resultInner.append(safeInner, attrStart, next - attrStart); break; }
+                        size_t nameStart = next;
+                        while (next < safeInner.size() && safeInner[next] != '=' && safeInner[next] != ' ' && safeInner[next] != '\t') ++next;
+                        std::string aname = safeInner.substr(nameStart, next - nameStart);
+                        std::string al = aname;
+                        for (char& c : al) if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+                        bool isOn = al.size() > 2 && al[0] == 'o' && al[1] == 'n';
+                        if (next < safeInner.size() && safeInner[next] == '=') {
+                            size_t valStart = next;
+                            while (next < safeInner.size() && safeInner[next] == '=') ++next;
+                            if (next < safeInner.size() && (safeInner[next] == '"' || safeInner[next] == '\'')) {
+                                char q = safeInner[next++];
+                                while (next < safeInner.size() && safeInner[next] != q) ++next;
+                                if (next < safeInner.size()) ++next;
+                            } else {
+                                while (next < safeInner.size() && safeInner[next] != ' ' && safeInner[next] != '\t') ++next;
+                            }
+                            if (!isOn) resultInner.append(safeInner, attrStart, next - attrStart);
+                        } else {
+                            if (!isOn) resultInner.append(safeInner, attrStart, next - attrStart);
+                        }
+                        if (next == pos) ++next;
+                        pos = next;
+                    }
+                    break;
+                }
+                out += "<" + resultInner + ">";
+            } else {
+                out += raw;
+            }
+            i = end + 1;
+            continue;
+        }
+        if (insideDangerous) {
+            if (html[i] == '<') {
+                size_t end = html.find('>', i + 1);
+                if (end == std::string::npos) break;
+                std::string inner = html.substr(i + 1, end - i - 1);
+                size_t p = 0;
+                while (p < inner.size() && (inner[p] == ' ' || inner[p] == '\t' || inner[p] == '\r' || inner[p] == '\n')) ++p;
+                if (p < inner.size() && inner[p] == '/') ++p;
+                size_t ns = p;
+                while (p < inner.size() && ((inner[p] >= 'A' && inner[p] <= 'Z') || (inner[p] >= 'a' && inner[p] <= 'z'))) ++p;
+                std::string tag = inner.substr(ns, p - ns);
+                for (char& c : tag) if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+                if (tag == dangerousName) { insideDangerous = false; dangerousName.clear(); }
+                i = end + 1;
+                continue;
+            }
+            ++i;
+            continue;
+        }
+        out.push_back(html[i]);
+        ++i;
+    }
+    return out;
+}
+
 std::string RenderMarkdownHtmlUtf8(const std::string& markdownUtf8, const std::string& titleUtf8) {
     std::string body;
     body.reserve(markdownUtf8.size() * 2 + 1024);
     unsigned parserFlags = MD_FLAG_TABLES | MD_FLAG_STRIKETHROUGH | MD_FLAG_TASKLISTS |
-                           MD_FLAG_PERMISSIVEURLAUTOLINKS | MD_FLAG_PERMISSIVEEMAILAUTOLINKS |
-                           MD_FLAG_NOHTML;
+                           MD_FLAG_PERMISSIVEURLAUTOLINKS | MD_FLAG_PERMISSIVEEMAILAUTOLINKS;
     md_html(markdownUtf8.data(), (MD_SIZE)markdownUtf8.size(), AppendHtmlChunk, &body, parserFlags, 0);
+    body = SanitizeHtml(body);
 
     std::string html;
     html.reserve(body.size() + 4096);
