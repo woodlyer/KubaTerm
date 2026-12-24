@@ -38,7 +38,7 @@ struct SftpPanel::Impl {
     HWND btnClearDone_ = nullptr;
     HWND btnPause_ = nullptr;
     HWND btnQueueToggle_ = nullptr;
-    HWND filterEdit_ = nullptr;
+    HWND filterEdit_ = nullptr; // top status banner (click to reconnect)
     HWND statusLabel_ = nullptr;
     HWND tooltip_ = nullptr;
     HFONT font_ = nullptr;
@@ -62,11 +62,11 @@ struct SftpPanel::Impl {
     std::wstring localPath_;
     std::vector<LocalFileEntry> localEntries_;
     std::vector<SftpTransferView> transfers_;
-    std::wstring filterText_;
     int sortCol_ = 0;
     bool sortAsc_ = true;
     bool showHidden_ = false;
     bool pausedUi_ = false;
+    COLORREF bannerColor_ = RGB(40, 48, 60);
     bool queueVisible_ = true;
 
     SftpPanel* owner_ = nullptr;
@@ -217,7 +217,7 @@ void SftpPanel::refreshLocalization() {
     SetWindowTextW(impl_->btnRetry_, Tr(L"重试", L"Retry"));
     SetWindowTextW(impl_->btnClearDone_, Tr(L"清除", L"Clear"));
     SetWindowTextW(impl_->btnPause_, impl_->pausedUi_ ? Tr(L"继续", L"Resume") : Tr(L"暂停", L"Pause"));
-    if (impl_->filterEdit_) SendMessageW(impl_->filterEdit_, EM_SETCUEBANNER, TRUE, (LPARAM)Tr(L"过滤当前目录...", L"Filter current folder..."));
+    if (impl_->filterEdit_) SetWindowTextW(impl_->filterEdit_, Tr(L"SFTP 状态", L"SFTP status"));
     auto setCol = [&](HWND lv, int i, const wchar_t* text) {
         if (!lv) return;
         LVCOLUMNW col{};
@@ -537,8 +537,7 @@ LRESULT SftpPanel::Impl::handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                                     DEFAULT_PITCH | FF_SWISS, L"Segoe UI Symbol");
             if (!iconFont_) iconFont_ = font_;
             title_ = MakeControl(L"STATIC", L"SFTP", SS_LEFT | SS_CENTERIMAGE, 0, hwnd, IDC_SFTP_TITLE, font_);
-            filterEdit_ = MakeControl(L"EDIT", L"", ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, hwnd, IDC_SFTP_FILTER, font_);
-            SendMessageW(filterEdit_, EM_SETCUEBANNER, TRUE, (LPARAM)Tr(L"过滤当前目录...", L"Filter current folder..."));
+            filterEdit_ = MakeControl(L"STATIC", L"", SS_NOTIFY | SS_LEFT | SS_CENTERIMAGE | SS_ENDELLIPSIS | SS_NOPREFIX, 0, hwnd, IDC_SFTP_FILTER, font_);
             pathCombo_ = MakeControl(L"COMBOBOX", L"", CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP, 0, hwnd, IDC_SFTP_PATH, font_);
             SendMessageW(pathCombo_, CB_ADDSTRING, 0, (LPARAM)L"/");
             SendMessageW(pathCombo_, CB_ADDSTRING, 0, (LPARAM)L"/tmp");
@@ -654,6 +653,7 @@ LRESULT SftpPanel::Impl::handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         case WM_CTLCOLORSTATIC: {
             HDC dc = (HDC)wParam;
             SetBkMode(dc, TRANSPARENT);
+            if ((HWND)lParam == filterEdit_) SetTextColor(dc, bannerColor_);
             return (LRESULT)GetSysColorBrush(COLOR_BTNFACE);
         }
         case WM_DROPFILES: {
@@ -684,11 +684,8 @@ LRESULT SftpPanel::Impl::handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 return 0;
             }
             if (id == IDC_SFTP_PATH && code == CBN_EDITCHANGE) return 0;
-            if (id == IDC_SFTP_FILTER && code == EN_CHANGE) {
-                wchar_t buf[256]; buf[0] = 0;
-                if (filterEdit_) GetWindowTextW(filterEdit_, buf, 256);
-                filterText_ = buf;
-                refreshList();
+            if (id == IDC_SFTP_FILTER && code == STN_CLICKED) {
+                if (owner_ && owner_->onRefreshOrReconnect) owner_->onRefreshOrReconnect();
                 return 0;
             }
             if (id == IDC_SFTP_PAUSE) {
@@ -916,13 +913,11 @@ void SftpPanel::Impl::refreshList() {
         up.lParam = (LPARAM)-1;
         SendMessageW(list_, LVM_INSERTITEMW, 0, (LPARAM)&up);
     }
-    std::string flt = ToLowerA(WideToUtf8(filterText_));
-    bool showHidden = showHidden_ || (!flt.empty() && flt[0] == '.');
+    bool showHidden = showHidden_;
     std::vector<size_t> idxs;
     for (size_t i = 0; i < entries_.size(); ++i) {
         const auto& e = entries_[i];
         if (!showHidden && !e.name.empty() && e.name[0] == '.') continue;
-        if (!flt.empty() && ToLowerA(e.name).find(flt) == std::string::npos) continue;
         idxs.push_back(i);
     }
     auto strFor = [&](const SftpEntry& e) -> std::string {
@@ -980,6 +975,28 @@ void SftpPanel::Impl::updateStatus() {
         else text = Tr(L"未连接", L"Not connected");
     }
     SetWindowTextW(statusLabel_, text.c_str());
+    if (filterEdit_) {
+        std::wstring banner;
+        COLORREF color = RGB(40, 48, 60);
+        if (connecting_) {
+            banner = Tr(L"正在连接 SFTP...", L"Connecting SFTP...");
+            color = RGB(186, 112, 20);
+        } else if (!connected_) {
+            if (!error_.empty()) {
+                banner = std::wstring(Tr(L"SFTP 已断开：", L"SFTP disconnected: ")) + Utf8ToWide(error_) +
+                         Tr(L"  （点击重新连接）", L"  (click to reconnect)");
+            } else {
+                banner = Tr(L"SFTP 未连接  （点击重新连接）", L"SFTP not connected  (click to reconnect)");
+            }
+            color = RGB(196, 48, 48);
+        } else {
+            banner = !status_.empty() ? status_ : std::wstring(Tr(L"已连接", L"Connected"));
+            color = RGB(28, 130, 70);
+        }
+        bannerColor_ = color;
+        SetWindowTextW(filterEdit_, banner.c_str());
+        InvalidateRect(filterEdit_, nullptr, TRUE);
+    }
 }
 
 void SftpPanel::Impl::navigate(const std::string& path) {
